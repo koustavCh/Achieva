@@ -27,6 +27,10 @@ import {
   type Student,
   type Task,
 } from './types'
+import { focusedCourse, includesCourse, matchesStudent } from './course-scope'
+import { rosterRows } from './roster'
+import { readSort, StudentSort } from './StudentSort'
+import { CourseFilter } from './CourseFilter'
 import { dropEnrollment } from './enrollment'
 import './instructor.css'
 
@@ -50,7 +54,7 @@ function useDeepLink(activate: (params: URLSearchParams) => void) {
     if (!search || window.location.search !== search) return
     const params = query()
     activate(params)
-    for (const key of ['new', 'student', 'grade', 'task', 'tasks']) params.delete(key)
+    for (const key of ['new', 'student', 'grade', 'task', 'tasks', 'focusCourse']) params.delete(key)
     const rest = params.toString()
     window.history.replaceState(
       window.history.state,
@@ -60,19 +64,6 @@ function useDeepLink(activate: (params: URLSearchParams) => void) {
   }, [search])
 }
 
-function CourseFilter() {
-  const { data, courseId, setCourseId } = useWorkspace()
-  return (
-    <select value={courseId} onChange={(e) => setCourseId(e.target.value)} aria-label="Filter by course">
-      <option value="all">All courses</option>
-      {data.courses.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.code} · {c.name}
-        </option>
-      ))}
-    </select>
-  )
-}
 function Finder({
   value,
   change,
@@ -571,10 +562,10 @@ function gradeInfo(data: Data) {
 }
 
 export function Students() {
-  const { data, courseId, save, navigate, view } = useWorkspace()
+  const { data, scope, risks, save, navigate, view, setCourseId } = useWorkspace()
   const canEdit = view === 'instructor'
   const [search, setSearch] = useState('')
-  const [order, setOrder] = useState('name')
+  const [sort, setSort] = useState(readSort)
   const [edit, setEdit] = useState<Student | 'new'>()
   const [summary, setSummary] = useState<Student>()
   const [confirm, setConfirm] = useState<Confirmation>()
@@ -582,43 +573,22 @@ export function Students() {
     if (params.has('new') && canEdit) setEdit('new')
     else setSummary(data.students.find((s) => s.id === params.get('student')))
   })
-  const { taskMap } = useMemo(() => gradeInfo(data), [data])
-  const visible = useMemo(() => {
-    const results = data.students.filter(
-      (s) =>
-        (courseId === 'all' || s.courseIds.includes(courseId)) &&
-        [s.name, s.email, s.year].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
-    )
-    return results
-      .map((s) => {
-        const values = data.grades
-          .filter((g) => {
-            const t = taskMap.get(g.taskId)
-            return (
-              g.studentId === s.id &&
-              t &&
-              isAssigned(s, t) &&
-              (courseId === 'all' || t.courseId === courseId)
-            )
-          })
-          .map((g) => rawScore(g, taskMap.get(g.taskId)!))
-        return {
-          s,
-          values,
-          mean: values.length ? values.reduce((a, b) => a + b) / values.length : null,
-        }
-      })
-      .sort((a, b) => {
-        if (order === 'name') return byName(a.s, b.s)
-        if (order === 'year') return a.s.year.localeCompare(b.s.year) || byName(a.s, b.s)
-        if (a.mean === null || b.mean === null)
-          return Number(a.mean === null) - Number(b.mean === null) || byName(a.s, b.s)
-        return (a.mean - b.mean) * (order === 'high' ? -1 : 1) || byName(a.s, b.s)
-      })
-  }, [data, courseId, taskMap, search, order])
-  const { rows, nav } = usePage(visible, [search, courseId, order].join('|'))
+  const selectedCourses = data.courses.filter((c) => scope.ids.includes(c.id))
+  const compare = selectedCourses.length > 1
+  const filterKey = JSON.stringify([search, scope])
+  const visible = useMemo(
+    () => rosterRows(data, risks, scope, search, sort.levels),
+    [data, risks, scope, search, sort],
+  )
+  const { rows, nav } = usePage(visible, JSON.stringify([filterKey, sort]))
   const selection = useSelection(visible.map((v) => v.s.id))
-  useEffect(() => selection.clear(), [search, courseId])
+  useEffect(() => selection.clear(), [filterKey])
+  const showRisk = sort.levels.some((l) => l.field === 'risk')
+  const showUngraded = sort.levels.some((l) => l.field === 'ungraded')
+  const resetFilters = () => {
+    setSearch('')
+    setCourseId('all')
+  }
   function remove(ids: string[]) {
     const selectedIds = new Set(ids)
     const targets = data.students.filter((s) => selectedIds.has(s.id))
@@ -665,19 +635,25 @@ export function Students() {
         )}
       </div>
       <section className="panel insPanel">
-        <div className="insBar">
+        <div className="insBar insRosterBar">
           <Finder label="Search name or email" value={search} change={setSearch} />
           <CourseFilter />
-          <select value={order} onChange={(e) => setOrder(e.target.value)} aria-label="Sort students">
-            <option value="name">Name A–Z</option>
-            <option value="year">Year</option>
-            <option value="low">Lowest average</option>
-            <option value="high">Highest average</option>
-          </select>
+          <StudentSort choice={sort} onChange={setSort} />
         </div>
         <div className="insMeta">
-          {labelCount(visible.length, 'student')} ·{' '}
-          {courseId === 'all' ? 'All courses' : data.courses.find((c) => c.id === courseId)?.name}
+          <span aria-live="polite">
+            {labelCount(visible.length, 'student')} ·{' '}
+            {compare
+              ? (scope.match === 'all' ? 'Enrolled in all' : 'Enrolled in any') +
+                ' of ' +
+                selectedCourses.map((c) => c.code).join(', ')
+              : selectedCourses[0]?.name || 'All courses'}
+          </span>
+          {(!!search || !!scope.ids.length) && (
+            <button className="insLink" onClick={resetFilters}>
+              Clear filters
+            </button>
+          )}
         </div>
         {canEdit && (
           <SelectionBar
@@ -689,20 +665,34 @@ export function Students() {
         )}
         {rows.length ? (
           <div className="tableWrap">
-            <table className="insTable insRosterRows">
+            <table className={'insTable insRosterRows' + (compare ? ' insCompare' : '')}>
               <thead>
                 <tr>
                   {canEdit && <th className="insTick">{selection.master('students')}</th>}
                   <th>Student</th>
                   <th>Year</th>
                   <th>Enrolled in</th>
-                  <th title="Mean of task percentages">Average</th>
+                  {compare &&
+                    selectedCourses.map((c) => (
+                      <th key={c.id} className="insCourseScore" title={c.name}>
+                        {c.code}
+                      </th>
+                    ))}
+                  <th title="Mean of recorded task percentages" className="insAverage">
+                    {compare ? 'Combined average' : 'Average'}
+                  </th>
+                  {showRisk && (
+                    <th className="insExtra" title="Highest risk probability among open tasks">
+                      Open risk
+                    </th>
+                  )}
+                  {showUngraded && <th className="insExtra">Ungraded</th>}
                   <th>Grades</th>
                   {canEdit && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {rows.map(({ s, values }) => (
+                {rows.map(({ s, values, byCourse, risk, ungraded }) => (
                   <tr key={s.id}>
                     {canEdit && <td className="insTick">{selection.box(s.id, s.name)}</td>}
                     <td>
@@ -718,10 +708,35 @@ export function Students() {
                         ))}
                       </div>
                     </td>
-                    <td>
+                    {compare &&
+                      selectedCourses.map((c) => {
+                        const scores = byCourse.get(c.id)
+                        return (
+                          <td key={c.id} className="insCourseScore" data-title={c.code}>
+                            {scores?.length ? (
+                              <span title={labelCount(scores.length, 'recorded grade')}>
+                                {averageGrade(scores)}
+                              </span>
+                            ) : (
+                              <span className="insNoScore">{scores ? 'No grades' : 'Not enrolled'}</span>
+                            )}
+                          </td>
+                        )
+                      })}
+                    <td className="insAverage" data-title={compare ? 'Combined average' : 'Average'}>
                       <strong>{averageGrade(values)}</strong>
                     </td>
-                    <td>
+                    {showRisk && (
+                      <td className="insExtra" data-title="Open risk">
+                        {risk === null ? '—' : Math.round(risk * 100) + '%'}
+                      </td>
+                    )}
+                    {showUngraded && (
+                      <td className="insExtra" data-title="Ungraded">
+                        {ungraded}
+                      </td>
+                    )}
+                    <td className="insGrades">
                       {canEdit ? (
                         <button
                           className="insLink"
@@ -761,6 +776,11 @@ export function Students() {
             }
           />
         )}
+        {compare && visible.length > 0 && (
+          <p className="insAverageNote">
+            The combined average counts each recorded assessment equally. Ungraded work is excluded.
+          </p>
+        )}
         {nav}
       </section>
       {edit && canEdit && (
@@ -785,13 +805,22 @@ export function Students() {
   )
 }
 
-function TaskEditor({ original, close }: { original?: Task; close: (task?: Task) => void }) {
-  const { data, courseId, save, busy } = useWorkspace()
+function TaskEditor({
+  original,
+  defaultCourse,
+  close,
+}: {
+  original?: Task
+  defaultCourse?: string
+  close: (task?: Task) => void
+}) {
+  const { data, scope, save, busy } = useWorkspace()
+  const courses = data.courses.filter((c) => includesCourse(scope, c.id))
   const [task, setTask] = useState<Task>(
     () =>
       original ?? {
         id: id(),
-        courseId: courseId === 'all' ? data.courses[0]?.id : courseId,
+        courseId: courses.find((c) => c.id === defaultCourse)?.id ?? courses[0]?.id ?? '',
         title: '',
         kind: 'Assignment',
         due: '',
@@ -816,7 +845,7 @@ function TaskEditor({ original, close }: { original?: Task; close: (task?: Task)
   async function submit() {
     if (
       !task.title.trim() ||
-      !task.courseId ||
+      !courses.some((c) => c.id === task.courseId) ||
       !Number.isFinite(Date.parse(due)) ||
       !Number.isFinite(Number(max)) ||
       Number(max) < minMax ||
@@ -895,13 +924,19 @@ function TaskEditor({ original, close }: { original?: Task; close: (task?: Task)
             disabled={!!original}
             onChange={(e) => change({ courseId: e.target.value })}
           >
-            {data.courses.map((c) => (
+            {courses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.code} · {c.name}
               </option>
             ))}
           </select>
         </label>
+        {scope.match === 'all' && scope.ids.length > 1 && (
+          <p className="insHelp">
+            This task applies to everyone enrolled in the course by its deadline, including students
+            outside the current filter.
+          </p>
+        )}
         <div className="formGrid">
           <label className="field">
             Task type
@@ -973,23 +1008,21 @@ function TaskEditor({ original, close }: { original?: Task; close: (task?: Task)
 
 type GradeTarget = { studentId: string; taskId: string; fixed?: boolean }
 function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?: Grade) => void }) {
-  const { data, busy, save, courseId } = useWorkspace()
+  const { data, busy, save, scope } = useWorkspace()
   const [studentId, setStudentId] = useState(initial.studentId)
   const [taskId, setTaskId] = useState(initial.taskId)
   const lookup = (s: string, t: string) => data.grades.find((g) => g.studentId === s && g.taskId === t)
   const [points, setPoints] = useState(String(lookup(initial.studentId, initial.taskId)?.points ?? ''))
   const [error, setError] = useState('')
   const current = lookup(studentId, taskId)
-  const task = data.tasks.find((t) => t.id === taskId)
-  const student = data.students.find((s) => s.id === studentId)
+  const task = data.tasks.find((t) => t.id === taskId && includesCourse(scope, t.courseId))
+  const student = data.students.find((s) => s.id === studentId && matchesStudent(scope, s))
   const assigned = data.tasks.filter(
-    (t) =>
-      (courseId === 'all' || courseId === t.courseId || initial.fixed) &&
-      (!student || isAssigned(student, t)),
+    (t) => includesCourse(scope, t.courseId) && (!student || isAssigned(student, t)),
   )
   const courses = data.courses.filter((c) => assigned.some((t) => t.courseId === c.id))
   const students = data.students
-    .filter((s) => (task ? isAssigned(s, task) : courseId === 'all' || s.courseIds.includes(courseId)))
+    .filter((s) => matchesStudent(scope, s) && (!task || isAssigned(s, task)))
     .sort(byName)
   const change = (s: string, t: string) => {
     setError('')
@@ -1072,10 +1105,12 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
           </select>
         </label>
         {student && !assigned.length && (
-          <p className="insHelp">This student has no eligible tasks. Add a task due after enrollment.</p>
+          <p className="insHelp">This student has no eligible tasks in the selected courses.</p>
         )}
         {task && !students.length && (
-          <p className="insHelp">No students were enrolled by this deadline. Choose another task.</p>
+          <p className="insHelp">
+            No students in this view were enrolled by the deadline. Choose another task.
+          </p>
         )}
         {current && (
           <div className="insHelp">
@@ -1126,7 +1161,12 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
 }
 
 export function Gradebook() {
-  const { data, courseId, setCourseId, save, navigate } = useWorkspace()
+  const { data, scope, setCourseId, save, navigate } = useWorkspace()
+  const [focusId, setFocusId] = useState(() => focusedCourse(scope, query().get('focusCourse')))
+  const focus = data.courses.find((c) => c.id === focusedCourse(scope, focusId))
+  useEffect(() => {
+    if (focusId && !focus) setFocusId('')
+  }, [focusId, focus])
   const [tab, setTab] = useState<'grades' | 'tasks'>('grades')
   const [search, setSearch] = useState('')
   const [sid, setSid] = useState('')
@@ -1141,14 +1181,10 @@ export function Gradebook() {
     const s = data.students.find((v) => v.id === params.get('student'))
     const t = data.tasks.find((v) => v.id === params.get('task') && (!s || isAssigned(s, v)))
     if (s || t) {
-      if (
-        courseId !== 'all' &&
-        ((t && t.courseId !== courseId) || (s && !s.courseIds.includes(courseId)))
-      )
+      if ((t && !includesCourse(scope, t.courseId)) || (s && !matchesStudent(scope, s)))
         setCourseId('all')
       setTab('grades')
-      setSearch('')
-      setStatus('')
+      clear()
       setSid(s?.id ?? '')
       setTid(t?.id ?? '')
     }
@@ -1157,15 +1193,18 @@ export function Gradebook() {
     if (params.has('grade')) setTarget({ studentId: s?.id ?? '', taskId: t?.id ?? '' })
   })
   const students = useMemo(
-    () => data.students.filter((s) => courseId === 'all' || s.courseIds.includes(courseId)).sort(byName),
-    [courseId, data],
+    () =>
+      data.students
+        .filter((s) => matchesStudent(scope, s) && (!focus || s.courseIds.includes(focus.id)))
+        .sort(byName),
+    [scope, data, focus],
   )
   const tasks = useMemo(
     () =>
       data.tasks
-        .filter((t) => courseId === 'all' || t.courseId === courseId)
+        .filter((t) => includesCourse(scope, t.courseId) && (!focus || t.courseId === focus.id))
         .sort((a, b) => Date.parse(b.due) - Date.parse(a.due)),
-    [data, courseId],
+    [data, scope, focus],
   )
   const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
   const studentFilter = students.find((s) => s.id === sid)
@@ -1209,25 +1248,26 @@ export function Gradebook() {
   const taskRows = tasks.filter((t) =>
     [t.title, t.kind, courseLabel(t.courseId)].join(' ').toLowerCase().includes(needle),
   )
-  const filters = [courseId, tab, search, sid, tid, status].join('|')
+  const filters = JSON.stringify([scope.ids, scope.match, focus?.id, tab, search, sid, tid, status])
   const gradePage = usePage(rows, filters + '|' + order)
   const taskPage = usePage(taskRows, filters)
   const recorded = rows.filter((r) => r.g)
   const selection = useSelection(recorded.map((v) => v.key))
   useEffect(() => selection.clear(), [filters])
-  const clear = () => {
+  function clear() {
     setSearch('')
     setStatus('')
     setSid('')
     setTid('')
     setOrder('recorded')
   }
-  const hasFilters = search || sid || tid || status || courseId !== 'all' || order !== 'recorded'
+  const hasFilters = search || sid || tid || status || scope.ids.length > 0 || order !== 'recorded'
   const clearFilters = hasFilters && (
     <button
       className="insLink"
       onClick={() => {
         clear()
+        setFocusId('')
         setCourseId('all')
       }}
     >
@@ -1274,7 +1314,10 @@ export function Gradebook() {
     })
   }
   function deleteTask(t: Task) {
-    const n = data.grades.filter((g) => g.taskId === t.id).length
+    const scores = data.grades.filter((g) => g.taskId === t.id)
+    const n = scores.length
+    const visible = new Set(students.map((s) => s.id))
+    const hidden = scores.filter((g) => !visible.has(g.studentId)).length
     setConfirm({
       title: 'Delete task?',
       label: 'Delete task',
@@ -1285,8 +1328,10 @@ export function Gradebook() {
             {courseLabel(t.courseId)} · {t.title}
           </strong>
           <p>
-            This permanently removes the task and {labelCount(n, 'grade')}. Linked study plans and alerts
-            will be kept without the task.
+            This permanently removes the task for the entire course
+            {n > 0 && ' and deletes ' + labelCount(n, 'grade')}
+            {hidden > 0 && ', including ' + hidden + ' outside the current filter'}. Linked study plans
+            and alerts will be kept without the task.
           </p>
         </>
       ),
@@ -1318,7 +1363,9 @@ export function Gradebook() {
           <button
             className="btn primary"
             disabled={!tasks.length || !students.length}
-            onClick={() => setTarget({ studentId: sid, taskId: tid })}
+            onClick={() =>
+              setTarget({ studentId: studentFilter?.id ?? '', taskId: taskFilter?.id ?? '' })
+            }
           >
             <GraduationCap size={18} />
             Add grade
@@ -1343,6 +1390,15 @@ export function Gradebook() {
               </button>
             ))}
           </div>
+          {focus && (
+            <button
+              className="insLink"
+              onClick={() => setFocusId('')}
+              aria-label={'Remove ' + focus.code + ' focus'}
+            >
+              {focus.code} only ×
+            </button>
+          )}
           <CourseFilter />
         </div>
         {tab === 'grades' ? (
@@ -1485,14 +1541,17 @@ export function Gradebook() {
                 </table>
               </div>
             ) : !students.length ? (
-              <NoRows title="No students in this course" note="Enroll a student to begin grading.">
+              <NoRows
+                title="No matching students"
+                note="Adjust the course filter or enroll a student to begin grading."
+              >
                 <button className="btn" onClick={() => navigate('/students?new=1')}>
                   Add student
                 </button>
               </NoRows>
             ) : (
               <NoRows
-                title={tasks.length ? 'No matching grades' : 'No tasks in this course'}
+                title={tasks.length ? 'No matching grades' : 'No tasks found'}
                 note={tasks.length ? 'Try clearing the filters.' : 'Create a task to record scores.'}
               />
             )}
@@ -1578,10 +1637,16 @@ export function Gradebook() {
       {edit && (
         <TaskEditor
           original={edit === 'new' ? undefined : edit}
+          defaultCourse={
+            taskFilter?.courseId ??
+            focus?.id ??
+            studentFilter?.courseIds.find((id) => includesCourse(scope, id)) ??
+            scope.ids[0]
+          }
           close={(t) => {
             setEdit(undefined)
             if (t && edit === 'new') {
-              if (courseId !== 'all' && t.courseId !== courseId) setCourseId(t.courseId)
+              if (focus && focus.id !== t.courseId) setFocusId('')
               openGrades(t.id)
             }
           }}
@@ -1593,7 +1658,9 @@ export function Gradebook() {
           close={(grade) => {
             setTarget(undefined)
             if (grade && !target.fixed) {
+              if (focus && !tasks.some((t) => t.id === grade.taskId)) setFocusId('')
               clear()
+              setTab('grades')
               setTid(grade.taskId)
               setSid(grade.studentId)
             }

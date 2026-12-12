@@ -4,6 +4,11 @@
   font-size: 0.9375rem;
   line-height: 1.45;
 }
+.acPages .pageHead .actions {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0;
+}
 .acPages h2 {
   margin: 0;
   font-size: 1.1rem;
@@ -409,7 +414,11 @@
     width: 100%;
     flex-wrap: wrap;
   }
-  .acPages .pageHead .actions select {
+  .acPages .pageHead .acFind {
+    flex-basis: 100%;
+  }
+  .acPages .pageHead .actions > .cfButton,
+  .acPages .pageHead .actions > select {
     flex-grow: 1;
   }
   .acBox.panel {

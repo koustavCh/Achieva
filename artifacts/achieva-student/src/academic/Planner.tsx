@@ -20,6 +20,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { advisorEvents } from '../advisor-data'
+import { CourseFilter } from './CourseFilter'
+import { includesCourse } from './course-scope'
 import { Modal, useWorkspace } from './workspace'
 import {
   dateLabel,
@@ -121,19 +123,19 @@ type Editor = {
 }
 type EditorProps = { student: Student; editor: Editor; close: (saved?: Date) => void }
 function EditItem({ student, editor, close }: EditorProps) {
-  const { save, data, courseId, busy } = useWorkspace()
+  const { save, data, scope, setCourseId, busy } = useWorkspace()
   const planMode = editor.type === 'plan'
   const plan = editor.item && 'start' in editor.item ? editor.item : undefined
   const reminder = editor.item && 'at' in editor.item ? editor.item : undefined
   const related =
     plan && data.reminders.find((r) => r.id === linkedId(plan.id) && r.studentId === student.id)
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
-  const [course, setCourse] = useState(
-    editor.item
-      ? (editor.item.courseId ?? '')
-      : (editor.task?.courseId ??
-          (courses.some((c) => c.id === courseId) ? courseId : planMode ? (courses[0]?.id ?? '') : '')),
-  )
+  const [course, setCourse] = useState(() => {
+    if (editor.item) return editor.item.courseId ?? ''
+    if (editor.task) return editor.task.courseId
+    const selected = scope.ids.find((id) => courses.some((c) => c.id === id))
+    return selected ?? (planMode ? (courses[0]?.id ?? '') : '')
+  })
   const [taskId, setTask] = useState(editor.item?.taskId ?? editor.task?.id ?? '')
   const taskOptions = data.tasks
     .filter((t) => t.courseId === course && isAssigned(student, t))
@@ -231,7 +233,10 @@ function EditItem({ student, editor, close }: EditorProps) {
       },
       planMode ? 'Study plan saved' : 'Alert saved',
     )
-    if (ok) close(at)
+    if (ok) {
+      if (course && !includesCourse(scope, course)) setCourseId('all')
+      close(at)
+    }
   }
   return (
     <Modal
@@ -386,27 +391,6 @@ function useEditor(type: Editor['type'], student: Student) {
   return { editor, setEditor, dismiss }
 }
 
-function CoursePicker({ student }: { student: Student }) {
-  const { data, courseId, setCourseId } = useWorkspace()
-  return (
-    <select
-      aria-label="Filter by course"
-      className="study-filter"
-      value={courseId}
-      onChange={(e) => setCourseId(e.target.value)}
-    >
-      <option value="all">All courses</option>
-      {data.courses
-        .filter((c) => student.courseIds.includes(c.id))
-        .map((c) => (
-          <option value={c.id} key={c.id}>
-            {c.code}
-          </option>
-        ))}
-    </select>
-  )
-}
-
 export function Planner() {
   const { student } = useWorkspace()
   return student ? (
@@ -416,7 +400,7 @@ export function Planner() {
   )
 }
 function PlanPage({ student }: { student: Student }) {
-  const { data, courseId, setCourseId, save, busy, navigate } = useWorkspace()
+  const { data, scope, save, busy, navigate } = useWorkspace()
   const now = useClock()
   const { editor, setEditor, dismiss } = useEditor('plan', student)
   const assigned = assignedTasks(data, student)
@@ -426,10 +410,7 @@ function PlanPage({ student }: { student: Student }) {
   const [day, setDay] = useState(() => {
     const today = new Date()
     const next = studentPlans
-      .filter(
-        (p) =>
-          !p.done && (courseId === 'all' || p.courseId === courseId) && Date.parse(p.start) >= +today,
-      )
+      .filter((p) => !p.done && includesCourse(scope, p.courseId) && Date.parse(p.start) >= +today)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0]
     // Highlight a real session when one is already scheduled this week.
     const sunday = shift(today, 6 - ((today.getDay() + 6) % 7))
@@ -439,7 +420,7 @@ function PlanPage({ student }: { student: Student }) {
   const [tasksDone, setTasksDone] = useState(false)
   const [showClasses, setShowClasses] = useState(true)
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
-  const visible = courses.filter((c) => courseId === 'all' || c.id === courseId)
+  const visible = courses.filter((c) => includesCourse(scope, c.id))
   const code = (cid: string) => visible.find((c) => c.id === cid)?.code
   const sid = student.id
   const graded = gradedIds(data, sid)
@@ -530,7 +511,7 @@ function PlanPage({ student }: { student: Student }) {
           <p>Plan your time around classes and deadlines.</p>
         </div>
         <div className="study-toolbar">
-          {courses.length > 0 && <CoursePicker student={student} />}
+          {courses.length > 0 && <CourseFilter />}
           <button className="btn" onClick={() => navigate('/alerts?new=1')}>
             <BellPlus size={16} />
             Add alert
@@ -754,7 +735,6 @@ function PlanPage({ student }: { student: Student }) {
             if (date) {
               setDay(date)
               setShowAll(false)
-              if (courseId !== 'all') setCourseId('all')
             }
             dismiss()
           }}
@@ -773,13 +753,13 @@ export function Alerts() {
   )
 }
 function AlertPage({ student }: { student: Student }) {
-  const { data, risks, busy, save, navigate, courseId, setCourseId } = useWorkspace()
+  const { data, risks, busy, save, navigate, scope } = useWorkspace()
   const sid = student.id
   const [filter, setFilter] = useState('All')
   const { editor, setEditor, dismiss } = useEditor('reminder', student)
   const now = useClock()
   const items = alertsFor(data, sid, risks, now).filter(
-    (a) => courseId === 'all' || a.courseId === courseId || !a.courseId,
+    (a) => !a.courseId || includesCourse(scope, a.courseId),
   )
   const unread = items.filter((a) => !a.later && !a.read)
   const visible = items.filter(
@@ -793,7 +773,7 @@ function AlertPage({ student }: { student: Student }) {
           <p>Personal reminders, upcoming deadlines and course risks.</p>
         </div>
         <div className="study-toolbar">
-          <CoursePicker student={student} />
+          <CourseFilter />
           <button className="btn primary" onClick={() => setEditor({ type: 'reminder' })}>
             <Plus size={17} />
             Add alert
@@ -921,10 +901,7 @@ function AlertPage({ student }: { student: Student }) {
           student={student}
           editor={editor}
           close={(date) => {
-            if (date) {
-              setFilter('All')
-              if (courseId !== 'all') setCourseId('all')
-            }
+            if (date) setFilter('All')
             dismiss()
           }}
         />

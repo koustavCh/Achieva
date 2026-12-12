@@ -1,3 +1,4 @@
+import { includesCourse, unrestricted } from './course-scope.ts'
 import { isAssigned, type Data, type Reminder, type Risk, type Student, type Task } from './types.ts'
 
 export const linkedId = (planId: string) => 'plan-' + planId
@@ -94,6 +95,14 @@ export function alertsFor(data: Data, sid: string, risks: Risk[], now: number): 
   return items.sort((a, b) => rank(a) - rank(b) || Date.parse(a.at) - Date.parse(b.at))
 }
 
-export function unreadAlerts(data: Data, studentId: string, risks: Risk[], now = Date.now()) {
-  return alertsFor(data, studentId, risks, now).filter((a) => !a.read && !a.later).length
+export function unreadAlerts(
+  data: Data,
+  studentId: string,
+  risks: Risk[],
+  now = Date.now(),
+  scope = unrestricted,
+) {
+  return alertsFor(data, studentId, risks, now).filter(
+    (a) => !a.read && !a.later && (!a.courseId || includesCourse(scope, a.courseId)),
+  ).length
 }

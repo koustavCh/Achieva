@@ -25,6 +25,14 @@ import {
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
 import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
+import {
+  includesCourse,
+  matchesStudent,
+  matchesMessage,
+  normalizeScope,
+  unrestricted,
+  type CourseScope,
+} from './academic/course-scope'
 import { calculateRisks } from './academic/risk'
 import { Students, Gradebook } from './academic/Instructor'
 import { Planner, Alerts, unreadAlerts } from './academic/Planner'
@@ -88,9 +96,20 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   const name = personal ? student?.name || 'Student' : ownerName || 'Workspace owner'
   const unread =
     personal && student
-      ? unreadAlerts(data, student.id, w.risks, now)
+      ? unreadAlerts(data, student.id, w.risks, now, w.scope)
       : teach
-        ? w.mail.filter((m) => m.status === 'preview' || m.status === 'failed').length
+        ? Number(
+            w.mail.some(
+              (m) =>
+                (m.status === 'preview' || m.status === 'failed') &&
+                (!w.scope.ids.length ||
+                  matchesMessage(
+                    w.scope,
+                    data.students.find((s) => s.id === m.studentId),
+                    data.tasks.find((t) => t.id === m.taskId),
+                  )),
+            ),
+          )
         : 0
   const raw = route.split('?')[0].replace(/^\/advisor(\/|$)/, '/')
   const page =
@@ -153,6 +172,16 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   const options = personal ? [...data.students.map((s) => ({ name: s.name, id: s.id }))] : []
   const found = (term: string) => term.toLowerCase().includes(search.trim().toLowerCase())
   const relevant = (id: string) => !personal || student?.courseIds.includes(id)
+  function openSearchResult(url: string) {
+    const params = new URL(url, location.href).searchParams
+    const person = data.students.find((s) => s.id === params.get('student'))
+    const course = params.get('course') || data.tasks.find((t) => t.id === params.get('task'))?.courseId
+    if ((course && !includesCourse(w.scope, course)) || (person && !matchesStudent(w.scope, person))) {
+      w.setCourseId('all')
+      w.notify('Course filters cleared to show this search result.')
+    }
+    go(url)
+  }
   const results = [
     ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
     ...data.courses
@@ -352,20 +381,13 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             placeholder={personal ? 'Find a course or task' : 'Find a student, course or task'}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && results.length) {
-                w.setCourseId('all')
-                go(results[0].url)
+                openSearchResult(results[0].url)
               }
             }}
           />
           <div className="findList">
             {results.map(({ label, url, Icon }) => (
-              <button
-                key={url}
-                onClick={() => {
-                  w.setCourseId('all')
-                  go(url)
-                }}
-              >
+              <button key={url} onClick={() => openSearchResult(url)}>
                 <Icon />
                 {label}
                 <ChevronRight className="end" />
@@ -433,7 +455,16 @@ export default function App() {
   const [revision, setRevision] = useState(0)
   const [view, setView] = useState<View>(initialView)
   const [activeId, setActive] = useState(sessionStorage.getItem('ach-student') || '')
-  const [courseId, setCourseId] = useState('all')
+  const [filters, setFilters] = useState<Record<string, CourseScope>>(() => {
+    try {
+      const raw: unknown = JSON.parse(sessionStorage.getItem('ach-course-filters') || '{}')
+      return raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, CourseScope>)
+        : {}
+    } catch {
+      return {}
+    }
+  })
   const [toast, setToast] = useState(''),
     [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -441,6 +472,32 @@ export default function App() {
   const [clock, tick] = useState(Date.now)
   const risks = useMemo(() => (state ? calculateRisks(state.data, clock) : []), [state, clock])
   const student = state?.data.students.find((s) => s.id === activeId) ?? state?.data.students[0]
+  const scopeKey = view === 'student' ? 'student-' + student?.id : view
+  const available = useMemo(
+    () =>
+      state?.data.courses
+        .filter((c) => view !== 'student' || student?.courseIds.includes(c.id))
+        .map((c) => c.id) ?? [],
+    [state, view, student],
+  )
+  const scope = useMemo(
+    () => normalizeScope(filters[scopeKey], available, view === 'student'),
+    [filters, scopeKey, available, view],
+  )
+  const courseId = scope.ids.length === 1 ? scope.ids[0] : 'all'
+  function setScope(next: CourseScope) {
+    setFilters((prev) => ({ ...prev, [scopeKey]: normalizeScope(next, available, view === 'student') }))
+  }
+  function setCourseId(id: string) {
+    setScope(id === 'all' ? unrestricted : { ids: [id], match: 'any' })
+  }
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('ach-course-filters', JSON.stringify(filters))
+    } catch {
+      /* Use in-memory selections when storage is full. */
+    }
+  }, [filters])
   async function load() {
     try {
       const res = await fetch('/api/state', { cache: 'no-store' })
@@ -487,7 +544,6 @@ export default function App() {
     }
     sessionStorage.setItem('ach-view', role)
     setView(role)
-    setCourseId('all')
     navigate('/')
   }
   async function persist(update: ((draft: Data) => void) | null, message?: string, retry?: string) {
@@ -568,6 +624,8 @@ export default function App() {
     ...state,
     view,
     student,
+    scope,
+    setScope,
     courseId,
     setCourseId,
     risks,

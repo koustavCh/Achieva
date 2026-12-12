@@ -22,6 +22,10 @@
   flex-wrap: wrap;
   padding: 1.25rem 1.35rem 0;
 }
+.sgFilters .sgCourseFilter {
+  min-width: 0;
+  min-height: 2.65rem;
+}
 .sgFilters select,
 .sgLine select,
 .sgSearch {
@@ -421,13 +425,18 @@
   background: #eef3ff;
   border-radius: 14px;
 }
-@container (max-width: 800px) {
+@container (max-width: 860px) {
   .sgFilters select {
     flex: 1;
+  }
+  .sgFilters .sgCourseFilter {
+    flex: 1.4;
   }
   .sgSearch {
     flex-basis: 100%;
   }
+}
+@container (max-width: 800px) {
   .sgLevels button {
     padding: 0.72rem;
     gap: 0.45rem;
@@ -508,13 +517,15 @@
     grid-area: open;
   }
 }
-@container (max-width: 480px) {
+@container (max-width: 580px) {
+  .sgFilters .sgCourseFilter {
+    flex: 1 1 100%;
+  }
   .sgFilters select {
-    flex: auto;
+    flex: 1 1 9rem;
   }
-  .sgFilters select:last-child {
-    flex-basis: 100%;
-  }
+}
+@container (max-width: 480px) {
   .sgLevels {
     gap: 0.32rem;
   }

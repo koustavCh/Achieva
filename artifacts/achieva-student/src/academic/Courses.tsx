@@ -18,6 +18,8 @@ import {
 } from 'lucide-react'
 import { advisorEvents } from '../advisor-data'
 import { useWorkspace, Modal } from './workspace'
+import { CourseFilter } from './CourseFilter'
+import { includesCourse, matchesStudent, unrestricted, type CourseScope } from './course-scope'
 import {
   averageGrade,
   dateLabel,
@@ -50,15 +52,16 @@ const shortName = (name: string) =>
     .map((s, i) => (i ? s.slice(0, 1) + '.' : s))
     .join(' ')
 
-function courseSummary(data: Data, course: Course, learner?: Student) {
-  const roster = data.students.filter((s) => s.courseIds.includes(course.id))
+function courseSummary(data: Data, course: Course, scope: CourseScope, learner?: Student) {
+  const roster = learner
+    ? [learner]
+    : data.students.filter((s) => s.courseIds.includes(course.id) && matchesStudent(scope, s))
   const students = new Map(roster.map((s) => [s.id, s]))
   const tasks = data.tasks
     .filter((t) => t.courseId === course.id && (!learner || isAssigned(learner, t)))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
   const taskMap = new Map(tasks.map((t) => [t.id, t]))
   const grades = data.grades.flatMap((g) => {
-    if (learner && g.studentId !== learner.id) return []
     const student = students.get(g.studentId)
     const task = taskMap.get(g.taskId)
     return student && task && isAssigned(student, task) ? [{ ...g, pct: rawScore(g, task) }] : []
@@ -89,23 +92,6 @@ function Find({
         onChange={(e) => onChange(e.target.value)}
       />
     </label>
-  )
-}
-function Filter({ courses }: { courses: Course[] }) {
-  const { courseId, setCourseId } = useWorkspace()
-  return (
-    <select
-      aria-label="Filter by course"
-      value={courses.some((c) => c.id === courseId) ? courseId : 'all'}
-      onChange={(e) => setCourseId(e.target.value)}
-    >
-      <option value="all">All courses</option>
-      {courses.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.code} · {c.name}
-        </option>
-      ))}
-    </select>
   )
 }
 function WeekPicker({
@@ -139,7 +125,7 @@ function WeekPicker({
 }
 
 export function Courses() {
-  const { data, view, student, navigate } = useWorkspace()
+  const { data, view, student, scope, navigate } = useWorkspace()
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('all')
   const learner = view === 'student'
@@ -150,9 +136,9 @@ export function Courses() {
   if (found) return <CoursePage course={found} learner={learner ? student : undefined} />
   const pinned = (c: Course) => learner && data.preferences[student?.id + ':favorite:' + c.id] === 'yes'
   const results = courses
-    .filter((c) => match(query, c.name, c.code, c.instructor, c.room))
+    .filter((c) => includesCourse(scope, c.id) && match(query, c.name, c.code, c.instructor, c.room))
     .sort((a, b) => Number(pinned(b)) - Number(pinned(a)))
-    .map((c) => ({ course: c, ...courseSummary(data, c, learner ? student : undefined) }))
+    .map((c) => ({ course: c, ...courseSummary(data, c, scope, learner ? student : undefined) }))
     .filter(
       (s) =>
         status === 'all' ||
@@ -175,13 +161,14 @@ export function Courses() {
         </div>
         <div className="actions">
           <Find text="Search courses or instructors" value={query} onChange={setQuery} />
+          <CourseFilter />
           {learner && (
             <select
               aria-label="Course status"
               value={status}
               onChange={(e) => setStatus(e.target.value)}
             >
-              <option value="all">All courses</option>
+              <option value="all">Any status</option>
               <option value="open">With open tasks</option>
               <option value="finished">Caught up</option>
               <option value="favorites">Favorites</option>
@@ -249,8 +236,17 @@ export function Courses() {
 }
 
 function CoursePage({ course, learner }: { course: Course; learner?: Student }) {
-  const { data, navigate, save, busy, view, setCourseId } = useWorkspace()
-  const { tasks, grades, roster, done, active, avg } = courseSummary(data, course, learner)
+  const { data, navigate, save, busy, view, scope, setCourseId } = useWorkspace()
+  // A direct link may point outside the remembered list selection.
+  const detailScope = includesCourse(scope, course.id) ? scope : unrestricted
+  const intersection =
+    !learner && detailScope.match === 'all' && detailScope.ids.length > 1
+      ? data.courses
+          .filter((c) => includesCourse(detailScope, c.id))
+          .map((c) => c.code)
+          .join(', ')
+      : ''
+  const { tasks, grades, roster, done, active, avg } = courseSummary(data, course, detailScope, learner)
   const key = learner?.id + ':favorite:' + course.id,
     pinned = data.preferences[key] === 'yes'
   const toggleDone = (id: string) => {
@@ -264,6 +260,14 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
     )
   }
   const open = (path: string) => {
+    if (detailScope.ids.length > 1) {
+      if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
+        navigate(
+          path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id),
+        )
+      } else navigate(path)
+      return
+    }
     setCourseId(course.id)
     navigate(path)
   }
@@ -280,7 +284,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
   return (
     <div className="acPages">
       <button className="acLink acBack" onClick={() => navigate('/courses')}>
-        <ChevronLeft size={16} /> All courses
+        <ChevronLeft size={16} /> Back to courses
       </button>
       <div className="pageHead">
         <div>
@@ -333,7 +337,10 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
             Graded results<strong>{grades.length}</strong>
           </span>
         </div>
-        <p className="acNote">Average of recorded percentages. Ungraded work is excluded.</p>
+        <p className="acNote">
+          {intersection && `Showing students enrolled in all selected courses (${intersection}). `}
+          Average of recorded percentages. Ungraded work is excluded.
+        </p>
         {history.length > 1 && (
           <div className="acResultHistory" role="group" aria-label="Recent graded assessments">
             {history.map(({ task, scores }) => {
@@ -417,7 +424,11 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
         {!learner && (
           <section className="panel acBox">
             <h2>Section roster</h2>
-            {!roster.length && <p className="acEmpty">No students enrolled yet.</p>}
+            {!roster.length && (
+              <p className="acEmpty">
+                {intersection ? 'No students match all selected courses.' : 'No students enrolled yet.'}
+              </p>
+            )}
             {roster.map((s) => {
               const marks = grades.filter((g) => g.studentId === s.id)
               return (
@@ -451,7 +462,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
 }
 
 export function Workload() {
-  const { data, student, courseId, setCourseId, navigate, save, busy } = useWorkspace()
+  const { data, student, scope, navigate, save, busy } = useWorkspace()
   const [offset, setOffset] = useState(0)
   const [editing, setEditing] = useState(false)
   if (!student) return <div className="panel acEmpty">Select a student to view their workload.</div>
@@ -459,7 +470,9 @@ export function Workload() {
     end = addDays(start, 7)
   const key = student.id + ':target',
     target = Number(data.preferences[key]) || 14
-  const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
+  const courses = data.courses.filter(
+    (c) => student.courseIds.includes(c.id) && includesCourse(scope, c.id),
+  )
   const assignedTasks = new Set(data.tasks.filter((t) => isAssigned(student, t)).map((t) => t.id))
   const lessons = data.plans.filter(
     (p) =>
@@ -470,8 +483,7 @@ export function Workload() {
   const week = lessons.filter((p) => new Date(p.start) >= start && new Date(p.start) < end)
   const done = week.filter((p) => p.done)
   const days = Array.from({ length: 7 }, (_, i) => addDays(start, i))
-  const active = student.courseIds.includes(courseId) ? courseId : 'all'
-  const blocks = week.filter((p) => active === 'all' || active === p.courseId)
+  const blocks = week.filter((p) => includesCourse(scope, p.courseId))
   const completed = blocks.filter((p) => p.done)
   const weekDays = days.map((d) => {
     const plans = blocks.filter((p) => isSameDay(p.start, d))
@@ -489,10 +501,13 @@ export function Workload() {
           <h1>Study workload</h1>
           <p>Hours are based on the duration of your study blocks.</p>
         </div>
-        <button className="btn primary" onClick={() => navigate('/planner?new=1')}>
-          <Plus size={17} />
-          Add study block
-        </button>
+        <div className="actions">
+          <CourseFilter label="Study time by course" />
+          <button className="btn primary" onClick={() => navigate('/planner?new=1')}>
+            <Plus size={17} />
+            Add study block
+          </button>
+        </div>
       </div>
       <WeekPicker offset={offset} change={setOffset} />
       <section className="panel acBox">
@@ -523,21 +538,7 @@ export function Workload() {
       </section>
       <div className="acGrid">
         <section className="panel acBox">
-          <div className="acSpread">
-            <h2>Daily study time</h2>
-            <select
-              aria-label="Study time by course"
-              value={active}
-              onChange={(e) => setCourseId(e.target.value)}
-            >
-              <option value="all">All courses</option>
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code}
-                </option>
-              ))}
-            </select>
-          </div>
+          <h2>Daily study time</h2>
           <p className="acNote">
             {timeLabel(hours(completed))} completed of {timeLabel(hours(blocks))} scheduled
           </p>
@@ -561,7 +562,7 @@ export function Workload() {
           <h2>Time by course</h2>
           <p className="acNote">Completed / scheduled</p>
           {courses.map((c) => {
-            const groups = week.filter((p) => p.courseId === c.id)
+            const groups = blocks.filter((p) => p.courseId === c.id)
             return (
               <div className="acLine" key={c.id}>
                 <span className={'acCode acTone-' + c.color}>{c.code}</span>
@@ -621,12 +622,11 @@ export function Workload() {
 }
 
 export function Cohorts() {
-  const { data, student, courseId, busy, save } = useWorkspace()
+  const { data, student, scope, busy, save } = useWorkspace()
   const [q, setQ] = useState('')
   if (!student) return <div className="panel acEmpty">Select a student to see their study groups.</div>
-  const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
-  const visible = courses.filter(
-    (c) => courseId === 'all' || !student.courseIds.includes(courseId) || courseId === c.id,
+  const visible = data.courses.filter(
+    (c) => student.courseIds.includes(c.id) && includesCourse(scope, c.id),
   )
   const peers = data.students.filter(
     (s) => s.id !== student.id && visible.some((c) => s.courseIds.includes(c.id)),
@@ -649,7 +649,7 @@ export function Cohorts() {
         </div>
         <div className="actions">
           <Find text="Find a circle or classmate" value={q} onChange={setQ} />
-          <Filter courses={courses} />
+          <CourseFilter />
         </div>
       </div>
       <div className="acGrid">
@@ -726,13 +726,12 @@ export function Cohorts() {
 }
 
 export function TeachingSchedule() {
-  const { data, courseId, navigate } = useWorkspace()
+  const { data, scope, navigate } = useWorkspace()
   const [offset, setOffset] = useState(0)
   const [agenda, setAgenda] = useState(false)
   const start = monday(offset)
   const events = advisorEvents.filter(
-    (e) =>
-      data.courses.some((c) => c.id === e.courseId) && (courseId === 'all' || e.courseId === courseId),
+    (e) => includesCourse(scope, e.courseId) && data.courses.some((c) => c.id === e.courseId),
   )
   return (
     <div className="acPages">
@@ -742,7 +741,7 @@ export function TeachingSchedule() {
           <p>{count(events.length, 'recurring session')} this week</p>
         </div>
         <div className="actions">
-          <Filter courses={data.courses} />
+          <CourseFilter />
           <button
             className={'btn' + (!agenda ? ' primary' : '')}
             aria-pressed={!agenda}

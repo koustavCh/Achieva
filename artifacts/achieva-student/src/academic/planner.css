@@ -481,13 +481,3 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.study-toolbar .study-filter {
-  min-height: 40px;
-  border: 1px solid var(--study-border);
-  border-radius: 10px;
-  background-color: white;
-  color: var(--study-color);
-  font-size: 0.875rem;
-  padding-left: 12px;
-  padding-right: 28px;
-}

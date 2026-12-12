@@ -559,16 +559,22 @@ button.insIdentity:hover strong {
     grid-column: 2/4;
     grid-row: 3;
   }
-  .insRosterRows td:nth-child(5) {
-    grid-column: 2;
-    grid-row: 4;
+  .insRosterRows :is(td.insCourseScore, td.insAverage, td.insExtra, td.insGrades) {
+    grid-column: 2 / 4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    white-space: normal;
   }
-  .insRosterRows td:nth-child(5)::before {
-    content: 'Average ';
+  .insRosterRows :is(td.insAverage, td.insCourseScore, td.insExtra)::before {
+    content: attr(data-title);
+    font-size: 0.8rem;
+    color: #667085;
   }
-  .insRosterRows td:nth-child(6) {
-    grid-column: 3;
-    grid-row: 4;
+  .insRosterRows.insCompare td.insAverage {
+    border-top: 1px solid var(--line);
+    padding-top: 6px;
   }
   .insRosterRows .insAvatar {
     display: none;
@@ -622,5 +628,166 @@ button.insIdentity:hover strong {
     grid-row: 3/5;
     grid-column: 3;
     align-self: center;
+  }
+}
+
+.insRosterBar {
+  justify-content: flex-end;
+}
+.insRosterBar .insFind {
+  margin-right: auto;
+}
+.insRosterBar .cfButton {
+  width: 226px;
+}
+.insRosterBar select {
+  width: 190px;
+}
+.insTable .insCourseScore,
+.insTable .insExtra,
+.insTable .insAverage,
+.insTable .insGrades {
+  white-space: nowrap;
+}
+.insTable.insCompare td.insAverage {
+  color: #243fae;
+}
+.insNoScore {
+  color: #68758d;
+  font-size: 0.8rem;
+}
+.insAverageNote {
+  font-size: 0.82rem;
+  color: #5d6980;
+  border-top: 1px solid var(--line);
+  padding: 14px 22px;
+}
+.insSortSummary {
+  flex-basis: 100%;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  grid-column: 1/-1;
+}
+.insSortEdit {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 11px;
+  background: #f0f4ff;
+  border-radius: 9px;
+  color: #304bc4;
+  font-size: 0.82rem;
+  font-weight: 530;
+  text-align: left;
+  line-height: 1.5;
+}
+.insSortEdit:hover {
+  background: #e6ebff;
+}
+.insSortLevels {
+  display: grid;
+  gap: 14px;
+  margin: 20px 0 14px;
+}
+.insSortHint,
+.insSortNotes {
+  font-size: 0.9rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.insSortNotes:not(:empty) {
+  font-size: 0.83rem;
+  margin-top: 14px;
+}
+.insSortLevel {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.insSortTools {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+.insPriority {
+  margin-bottom: 8px;
+  text-align: center;
+  font-size: 0.8rem;
+  font-weight: 640;
+  color: #3855d3;
+  background: #edf1ff;
+  line-height: 25px;
+  border-radius: 50%;
+}
+.insSortActions {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+}
+.insSortActions .textLink {
+  margin-right: auto;
+}
+.insSortAdd {
+  color: var(--blue);
+}
+@media (min-width: 621px) {
+  .insTable.insCompare .insIdentityText {
+    min-width: 142px;
+  }
+  .insTable.insCompare .insTags {
+    min-width: 96px;
+  }
+  .insTable.insCompare th.insAverage {
+    white-space: normal;
+    max-width: 110px;
+    overflow-wrap: normal;
+  }
+}
+@media (max-width: 760px) {
+  .insRosterBar :is(.cfButton, select) {
+    width: 100%;
+  }
+  .insRosterBar .insSortSummary {
+    gap: 8px;
+  }
+  .insRosterBar .insSortSummary .insLink {
+    font-size: 0.8rem;
+  }
+  .insAverageNote {
+    padding: 14px;
+  }
+}
+@media (max-width: 610px) {
+  .insSortLevel {
+    grid-template-columns: 26px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    background: #f7f9fe;
+    border-radius: 11px;
+    padding: 10px;
+  }
+  .insSortLevel .field {
+    grid-column: 1/-1;
+  }
+  .insSortTools {
+    grid-area: 1/2;
+    justify-content: flex-end;
+    min-height: 32px;
+  }
+  .insPriority {
+    margin-bottom: 0;
+  }
+  .insSortLevels {
+    gap: 10px;
+  }
+  .insSortActions .btn {
+    padding-inline: 13px;
+  }
+}
+@media (max-width: 420px) {
+  .insRosterBar :is(.cfButton, select) {
+    grid-column: 1/-1;
   }
 }

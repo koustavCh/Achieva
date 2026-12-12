@@ -1,0 +1,174 @@
+.cfButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  border: 1px solid #d9dfea;
+  background: white;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  min-width: 0;
+  width: clamp(150px, 15vw, 202px);
+  max-width: 100%;
+  text-align: left;
+  color: var(--ink);
+}
+.cfButton span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cfButton svg {
+  color: #57647b;
+}
+.cfButton:hover,
+.cfButton[aria-expanded='true'] {
+  border-color: #93a5ef;
+}
+.cfButton[data-filtered='true'] {
+  border-color: #b4c1f5;
+  color: #324fc9;
+  background: #f7f9ff;
+}
+.cfButton:has(small) {
+  width: 226px;
+}
+.cfButton small {
+  margin-left: auto;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  padding: 1px 7px;
+  font-weight: 650;
+  border-radius: 6px;
+  background: #e6ebff;
+  color: #304bc4;
+}
+.cfMenu {
+  position: fixed;
+  z-index: 240;
+  border-radius: 15px;
+  background: white;
+  border: 1px solid #dfe4ef;
+  width: min(360px, calc(100vw - 20px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow:
+    0 10px 42px #14214a21,
+    0 2px 7px #14214a0b;
+  padding: 6px;
+  font-size: 0.875rem;
+  color: var(--ink);
+}
+.cfMenu button:focus-visible {
+  outline-offset: -2px;
+}
+.cfAll,
+.cfOptions label,
+.cfFoot {
+  display: flex;
+  align-items: center;
+  padding: 10px 11px;
+  gap: 11px;
+  border-radius: 9px;
+  min-height: 42px;
+  cursor: pointer;
+}
+.cfAll,
+.cfFoot {
+  width: 100%;
+  justify-content: space-between;
+  font-weight: 600;
+}
+.cfAll span + span {
+  font-size: 0.81rem;
+  color: var(--blue);
+}
+.cfAll[aria-pressed='true'],
+.cfOptions label:has(:checked) {
+  color: #2949bf;
+  background: #f0f4ff;
+}
+.cfAll:hover,
+.cfOptions label:hover {
+  background: #f3f6fd;
+}
+.cfOptions {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0;
+  padding: 5px 0;
+  border-block: 1px solid #e7ebf3;
+}
+.cfOptions label span {
+  overflow-wrap: anywhere;
+}
+.cfMatch {
+  padding: 7px 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 560;
+}
+.cfMatch > div:first-child {
+  padding: 0 4px 8px;
+  color: #526079;
+}
+.cfSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  background: #f0f3f8;
+  border-radius: 10px;
+}
+.cfSwitch button {
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 560;
+  color: #515e79;
+  padding: 8px 3px;
+  line-height: 1.3;
+}
+.cfSwitch button[aria-pressed='true'] {
+  background: white;
+  box-shadow: 0 1px 4px #14214a20;
+  color: #304bc4;
+}
+.cfFoot {
+  cursor: default;
+  padding: 6px 8px 6px 11px;
+  color: var(--muted);
+  font-weight: 450;
+  font-size: 0.83rem;
+}
+.cfFoot .btn {
+  min-height: 34px;
+  font-size: 0.84rem;
+  padding: 6px 17px;
+}
+.insGradeFilters .cfButton {
+  flex: 1 1 155px;
+  min-width: 140px;
+}
+@media (max-width: 760px) {
+  .insBar .cfButton,
+  .insGradeBar .cfButton {
+    width: 100%;
+  }
+  .insGradeBar .cfButton {
+    grid-column: 1/-1;
+  }
+  .cfButton {
+    gap: 5px;
+  }
+}
+@media (max-width: 650px) {
+  .headActions .cfButton {
+    flex: 1;
+    max-width: 57%;
+  }
+  .cfButton:has(small) {
+    font-size: 0.82rem;
+  }
+}

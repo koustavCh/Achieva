@@ -15,6 +15,14 @@ The first visit creates four courses and twelve fictional students with sample g
 
 If another window saves first, Achieva cancels the stale action, closes the dialog and refreshes the records. Review the changes before trying again. **Clear filters** in Gradebook also resets the course selection.
 
+## Compare courses and sort students
+
+Open **All courses** and check one or more sections. Changes appear immediately. **Done** closes the menu. With two or more courses checked, staff can choose **Any selected course** for everyone enrolled in at least one, or **All selected courses** to require every checked course. **All courses** restores the unrestricted view. Each role and each student has a separate selection in the current browser tab. Filters persist across page navigation and refreshes. A workspace search for someone or something outside the selection clears the filter to reveal that result.
+
+The **Students** table shows one column per checked course when comparing multiple courses. Each eligible recorded assessment percentage contributes equally to the combined average. A missing grade never counts as zero. **No grades** means the student is enrolled and has no recorded marks for that course. **Not enrolled** means the course is outside that student's schedule. A course filter changes the view only. Editing enrollments, removing a student or deleting a task still affects the underlying records. Review the confirmation before deleting.
+
+Choose **Advanced sorting** from the student sort menu to add, reorder or remove up to six distinct fields. Each level breaks ties from the previous level. **Apply** remembers the order for this browser tab. **Reset sorting** restores name order. Risk uses the highest probability among open tasks in the selection. Ungraded work includes submitted assessments awaiting a grade. Enrollment count includes all courses. Missing values appear last in either direction.
+
 ## Email delivery
 
 **Emails** shows previews by default. Live sending requires all of the following.

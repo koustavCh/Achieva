@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   CalendarPlus,
@@ -18,6 +18,8 @@ import {
   X,
 } from 'lucide-react'
 import { MODEL_INFO } from './risk'
+import { CourseFilter } from './CourseFilter'
+import { focusedCourse, includesCourse, matchesStudent, matchesMessage } from './course-scope'
 import { dateLabel, isAssigned, score, kinds, type Risk, type Mail } from './types'
 import { Modal, useWorkspace } from './workspace'
 import './signals.css'
@@ -29,6 +31,14 @@ const pageSize = 12
 const keyFor = (risk: Pick<Risk, 'studentId' | 'taskId'>) =>
   JSON.stringify([risk.studentId, risk.taskId])
 const percent = (risk: Risk) => Math.round(100 * risk.probability) + '%'
+
+function useListLimit(...filters: string[]) {
+  const { scope } = useWorkspace()
+  const [visible, setVisible] = useState(pageSize)
+  const key = JSON.stringify([scope.match, scope.ids, ...filters])
+  useEffect(() => setVisible(pageSize), [key])
+  return [visible, () => setVisible((v) => v + pageSize)] as const
+}
 
 function SearchBox({
   value,
@@ -95,21 +105,24 @@ function Summary({ total, shown, show }: { total: number; shown: number; show: (
 }
 
 export function Signals() {
-  const { view, student, data, courseId, setCourseId, risks, navigate } = useWorkspace()
+  const { view, student, data, scope, setCourseId, risks, navigate } = useWorkspace()
   const isStudent = view === 'student'
   const params = new URLSearchParams(window.location.search)
   const [level, setLevel] = useState<string>(() => levels.find((v) => v === params.get('level')) || '')
   const [studentId, setStudentId] = useState(() => (isStudent ? '' : params.get('student') || ''))
   const [taskId, setTaskId] = useState(() => params.get('task') || '')
+  const [focusId, setFocusId] = useState(() => focusedCourse(scope, params.get('focusCourse')))
+  const focus = data.courses.find((c) => c.id === focusedCourse(scope, focusId))
+  useEffect(() => {
+    if (focusId && !focus) setFocusId('')
+  }, [focusId, focus])
   const [status, setStatus] = useState(() => (taskId ? 'All' : 'Open'))
   const [kind, setKind] = useState('')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('Highest risk')
-  const [visible, setVisible] = useState(pageSize)
+  const [visible, showMore] = useListLimit(query, kind, status, level, taskId, studentId, focusId)
   const [info, setInfo] = useState(false)
   const [selected, setSelected] = useState('')
-  const courses = data.courses.filter((c) => !isStudent || student?.courseIds.includes(c.id))
-  const course = courses.find((c) => c.id === courseId)
   const rows = useMemo(() => {
     const students = new Map(data.students.map((s) => [s.id, s]))
     const tasks = new Map(data.tasks.map((t) => [t.id, t]))
@@ -120,7 +133,7 @@ export function Signals() {
       const who = students.get(risk.studentId),
         task = tasks.get(risk.taskId)
       const subject = task && subjects.get(task.courseId)
-      if (!who || !task || !subject || !who.courseIds.includes(subject.id)) return []
+      if (!who || !task || !subject || !isAssigned(who, task)) return []
       const id = keyFor(risk),
         grade = grades.get(id)
       const state = grade ? 'Graded' : data.completed[who.id]?.includes(task.id) ? 'Completed' : 'Open'
@@ -137,7 +150,9 @@ export function Signals() {
   )
   const filtered = rows.filter(
     (row) =>
-      (!course || row.subject.id === course.id) &&
+      includesCourse(scope, row.subject.id) &&
+      (!focus || row.subject.id === focus.id) &&
+      matchesStudent(scope, row.who) &&
       (!studentFilter || row.who.id === studentFilter.id) &&
       (!taskFilter || row.task.id === taskFilter.id) &&
       (status === 'All' || status === row.state) &&
@@ -160,17 +175,17 @@ export function Signals() {
     setCourseId('all')
     setStatus('All')
     setTaskId('')
+    setFocusId('')
     setStudentId('')
     setKind('')
     setLevel('')
     setQuery('')
-    setVisible(pageSize)
   }
   const filterActive = !!(
     level ||
     query ||
     kind ||
-    course ||
+    scope.ids.length ||
     studentFilter ||
     taskFilter ||
     status !== 'All'
@@ -187,24 +202,13 @@ export function Signals() {
         </button>
       </div>
       <section className="panel sgPanel">
-        <div className="sgFilters" onChange={() => setVisible(pageSize)}>
+        <div className="sgFilters">
           <SearchBox
             label={isStudent ? 'Search tasks' : 'Search students or tasks'}
             value={query}
             change={setQuery}
           />
-          <select
-            aria-label="Course"
-            value={course?.id || 'all'}
-            onChange={(e) => setCourseId(e.target.value)}
-          >
-            <option value="all">All courses</option>
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.code}
-              </option>
-            ))}
-          </select>
+          <CourseFilter className="sgCourseFilter" />
           <select aria-label="Task type" value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="">All task types</option>
             {kinds.map((k) => (
@@ -218,8 +222,14 @@ export function Signals() {
             <option value="All">All tasks</option>
           </select>
         </div>
-        {(studentFilter || taskFilter) && (
+        {(studentFilter || taskFilter || focus) && (
           <div className="sgChips">
+            {focus && (
+              <button onClick={() => setFocusId('')}>
+                {focus.code}
+                <X size={14} aria-label="Remove course focus" />
+              </button>
+            )}
             {studentFilter && (
               <button onClick={() => setStudentId('')}>
                 {studentFilter.name}
@@ -242,10 +252,7 @@ export function Signals() {
                 key={l}
                 className={'sg' + l}
                 aria-pressed={level === l}
-                onClick={() => {
-                  setLevel(level === l ? '' : l)
-                  setVisible(pageSize)
-                }}
+                onClick={() => setLevel(level === l ? '' : l)}
               >
                 <span className="sgCount">{n}</span>
                 <span>
@@ -329,7 +336,7 @@ export function Signals() {
             reset={rows.length && filterActive ? reset : undefined}
           />
         )}
-        <Summary total={matching.length} shown={visible} show={() => setVisible((v) => v + pageSize)} />
+        <Summary total={matching.length} shown={visible} show={showMore} />
         <aside className="sgNote">
           <Activity size={17} />
           <span>
@@ -435,29 +442,44 @@ function EmailStatus({ status }: { status: Mail['status'] }) {
 }
 
 export function Emails() {
-  const { mail, data, emailConfigured, save, busy, view, navigate, retryMail, risks } = useWorkspace()
+  const {
+    mail,
+    data,
+    scope,
+    setCourseId,
+    emailConfigured,
+    save,
+    busy,
+    view,
+    navigate,
+    retryMail,
+    risks,
+  } = useWorkspace()
   const [status, setStatus] = useState('')
   const [selected, setSelected] = useState('')
   const [query, setQuery] = useState('')
-  const [visible, setVisible] = useState(pageSize)
+  const [visible, showMore] = useListLimit(query, status)
   const [config, setConfig] = useState(false)
   const [confirm, setConfirm] = useState<'enable' | 'retry' | null>(null)
   if (view !== 'instructor')
     return <Empty message="Email controls are available in the instructor workspace." />
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
+  const courses = new Map(data.courses.map((c) => [c.id, c]))
   const opted = data.students.filter((s) => s.emailOptIn && !s.demo)
   const enabled = data.emailEnabled && emailConfigured
+  const search = query.trim().toLowerCase()
   const filtered = mail
-    .filter(
-      (m) =>
-        (!status || m.status === status) &&
-        [m.to, m.subject, students.get(m.studentId)?.name, tasks.get(m.taskId)?.title]
-          .join(' ')
-          .toLowerCase()
-          .includes(query.trim().toLowerCase()),
-    )
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .flatMap((m) => {
+      if (status && m.status !== status) return []
+      const who = students.get(m.studentId)
+      const task = tasks.get(m.taskId)
+      if (!matchesMessage(scope, who, task)) return []
+      const course = task && courses.get(task.courseId)
+      const text = [m.to, m.subject, who?.name, task?.title, course?.code, course?.name].join(' ')
+      return text.toLowerCase().includes(search) ? [{ m, who, task, course }] : []
+    })
+    .sort((a, b) => Date.parse(b.m.createdAt) - Date.parse(a.m.createdAt))
   const chosen = mail.find((m) => m.id === selected)
   const expired =
     chosen?.status === 'failed' && Date.now() - Date.parse(chosen.createdAt) >= 23 * 3600000
@@ -498,16 +520,24 @@ export function Emails() {
             {enabled
               ? 'Only opted-in students with real addresses can receive email.'
               : 'New messages stay in this workspace. No email is sent.'}
+            {scope.ids.length > 0 && ' Delivery settings apply to all courses.'}
           </p>
         </div>
-        <button className="btn" onClick={() => navigate('/students')}>
+        <button
+          className="btn"
+          onClick={() => {
+            setCourseId('all')
+            navigate('/students')
+          }}
+        >
           <Users size={16} />
-          {opted.length} opted in
+          {opted.length} opted in overall
         </button>
       </section>
       <section className="panel sgPanel">
-        <div className="sgFilters" onChange={() => setVisible(pageSize)}>
+        <div className="sgFilters">
           <SearchBox label="Search recipients or tasks" value={query} change={setQuery} />
+          <CourseFilter className="sgCourseFilter" />
           <select
             aria-label="Delivery status"
             value={status}
@@ -536,13 +566,20 @@ export function Emails() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.slice(0, visible).map((m) => (
+                {filtered.slice(0, visible).map(({ m, who, task, course }) => (
                   <tr key={m.id} onClick={() => setSelected(m.id)}>
                     <td className="sgStudent">
-                      <strong>{students.get(m.studentId)?.name || 'Former student'}</strong>
+                      <strong>{who?.name || 'Former student'}</strong>
                       <small>{m.to}</small>
                     </td>
-                    <td className="sgTask">{tasks.get(m.taskId)?.title || 'Archived task'}</td>
+                    <td className="sgTask">
+                      {task?.title || 'Archived task'}
+                      {course && (
+                        <small>
+                          {course.code} · {task?.kind}
+                        </small>
+                      )}
+                    </td>
                     <td className="sgDue">{dateLabel(m.createdAt)}</td>
                     <td className="sgBadge">
                       <EmailStatus status={m.status} />
@@ -550,7 +587,7 @@ export function Emails() {
                     <td className="sgOpen">
                       <button
                         className="sgLink"
-                        aria-label={'View message for ' + m.to + ', ' + tasks.get(m.taskId)?.title}
+                        aria-label={'View message for ' + m.to + ', ' + (task?.title || 'Archived task')}
                         onClick={() => setSelected(m.id)}
                       >
                         View
@@ -565,12 +602,13 @@ export function Emails() {
           <Empty
             message={
               mail.length
-                ? 'No messages match your search.'
+                ? 'No messages match these filters.'
                 : 'No messages yet. High signals for open tasks will appear here.'
             }
             reset={
               mail.length
                 ? () => {
+                    setCourseId('all')
                     setQuery('')
                     setStatus('')
                   }
@@ -578,7 +616,7 @@ export function Emails() {
             }
           />
         )}
-        <Summary total={filtered.length} shown={visible} show={() => setVisible((v) => v + pageSize)} />
+        <Summary total={filtered.length} shown={visible} show={showMore} />
         <aside className="sgNote">
           <Info size={17} />
           On each save, Achieva checks open tasks for estimates of 60% or higher. Each student can
@@ -588,6 +626,7 @@ export function Emails() {
       {config && !confirm && (
         <Modal title="Delivery settings" onClose={() => setConfig(false)}>
           <div className="sgDetail">
+            <p>Delivery settings apply to all courses. Filters only change the message list.</p>
             <h3>{emailConfigured ? 'Email provider configured' : 'Connect an email provider'}</h3>
             {!emailConfigured && (
               <p>
@@ -672,7 +711,7 @@ export function Emails() {
           <div className="sgDetail">
             <p>
               {confirm === 'enable'
-                ? 'Enabling delivery can immediately email opted-in students about eligible open tasks, including existing high risk signals. Future saves can also send email.'
+                ? 'Enabling delivery can immediately email opted-in students across all courses about eligible open tasks, including existing high risk signals. Future saves can also send email.'
                 : 'This will submit the message for delivery to ' + chosen?.to + '.'}
             </p>
             <div className="actions">

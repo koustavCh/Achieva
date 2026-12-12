@@ -1,3 +1,4 @@
+import type { CourseScope } from './course-scope.ts'
 export type Kind = 'Quiz' | 'Assignment' | 'Exam' | 'Project' | 'Lab' | 'Other'
 export const kinds: Kind[] = ['Quiz', 'Assignment', 'Exam', 'Project', 'Lab', 'Other']
 export type Student = {
@@ -90,6 +91,8 @@ export type View = 'instructor' | 'advisor' | 'student'
 export type Workspace = State & {
   view: View
   student: Student | undefined
+  scope: CourseScope
+  setScope: (next: CourseScope) => void
   courseId: string
   setCourseId: (id: string) => void
   risks: Risk[]

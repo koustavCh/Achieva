@@ -1,26 +1,21 @@
-import { useState, useMemo, useEffect, type ReactNode } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import {
   Activity,
   Users,
   CalendarDays,
   ChartNoAxesCombined,
-  Clock3,
   Plus,
   ChevronDown,
   ClipboardList,
   BookOpen,
   TriangleAlert,
-  Check,
-  GraduationCap,
   Info,
-  CalendarPlus,
-  Mail,
   BookCheck,
   ChevronRight,
-  FileText,
-  Search,
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { CourseFilter } from './CourseFilter'
+import { includesCourse, matchesStudent } from './course-scope'
 import { setPlanDone } from './plan-actions'
 import { percentShares, upcomingTasks } from './overview-data'
 import {
@@ -30,7 +25,7 @@ import {
   rawScore,
   dateLabel,
   type Risk,
-  type Data,
+  type Course,
   type Task,
   type Student,
 } from './types'
@@ -44,18 +39,18 @@ const colors = { Low: '#25b79f', Moderate: '#ffba45', High: '#f16b73' }
 const levels = ['Low', 'Moderate', 'High'] as const
 
 function useOverview() {
-  const { data, student, view, courseId, risks } = useWorkspace()
+  const { data, student, view, scope, risks } = useWorkspace()
   return useMemo(() => {
     const personal = view === 'student'
+    const selected = data.courses.filter(
+      (c) => includesCourse(scope, c.id) && (!personal || student?.courseIds.includes(c.id)),
+    )
     const list = data.students.filter(
-      (s) =>
-        (!personal || s.id === student?.id) && (courseId === 'all' || s.courseIds.includes(courseId)),
+      (s) => (!personal || s.id === student?.id) && matchesStudent(scope, s),
     )
     const people = new Set(list.map((s) => s.id))
     const tasks = data.tasks.filter(
-      (t) =>
-        (courseId === 'all' || courseId === t.courseId) &&
-        (!personal || (!!student && isAssigned(student, t))),
+      (t) => includesCourse(scope, t.courseId) && (!personal || (!!student && isAssigned(student, t))),
     )
     const byId = new Map(tasks.map((t) => [t.id, t]))
     const grades = data.grades
@@ -81,28 +76,8 @@ function useOverview() {
       personal ? new Set(open.map((r) => r.taskId)) : undefined,
     )
     const high = [...priority.values()].filter((r) => r.level === 'High')
-    return { list, tasks, grades, open, priority, upcoming, high, byId }
-  }, [data, student, view, courseId, risks])
-}
-function CourseFilter() {
-  const { courseId, setCourseId, data, view, student } = useWorkspace()
-  return (
-    <select
-      className="courseFilter"
-      aria-label="Filter dashboard by course"
-      value={courseId}
-      onChange={(e) => setCourseId(e.target.value)}
-    >
-      <option value="all">All courses</option>
-      {data.courses
-        .filter((c) => view !== 'student' || student?.courseIds.includes(c.id))
-        .map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.code} · {c.name}
-          </option>
-        ))}
-    </select>
-  )
+    return { selected, list, grades, open, priority, upcoming, high, byId }
+  }, [data, student, view, scope, risks])
 }
 function AddMenu() {
   const { navigate, view } = useWorkspace()
@@ -473,21 +448,25 @@ function Upcoming({ tasks, onOpen }: { tasks: Task[]; onOpen: () => void }) {
 }
 function UpcomingList({
   tasks,
+  courses,
   thisWeek,
   onClose,
 }: {
   tasks: Task[]
+  courses: Course[]
   thisWeek: number
   onClose: () => void
 }) {
-  const { data, courseId } = useWorkspace()
-  const course = data.courses.find((c) => c.id === courseId)
+  const title = courses.length > 1 ? 'Upcoming tasks · ' + courses.length + ' courses' : 'Upcoming tasks'
+  const courseLabel =
+    courses.length === 1
+      ? courses[0].code + ' · ' + courses[0].name
+      : courses.map((c) => c.code).join(', ') || 'All courses'
   return (
-    <Modal title="Upcoming tasks" onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <div className="allDeadlines">
         <p>
-          {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'} ·{' '}
-          {course ? course.code + ' · ' + course.name : 'All courses'}
+          {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'} · {courseLabel}
         </p>
         {!tasks.length && <div className="blank">No upcoming tasks.</div>}
         {thisWeek > 0 && (
@@ -507,17 +486,24 @@ function UpcomingList({
   )
 }
 export function Overview() {
-  const { view, data, student, navigate, courseId, save, busy } = useWorkspace()
-  const { list, grades, open, priority, high, upcoming, byId } = useOverview()
+  const { view, data, student, navigate, scope, save, busy } = useWorkspace()
+  const { selected, list, grades, open, priority, high, upcoming, byId } = useOverview()
   const personal = view === 'student',
     teach = view === 'instructor'
-  const selected = data.courses.filter(
-    (c) => (courseId === 'all' || courseId === c.id) && (!personal || student?.courseIds.includes(c.id)),
-  )
+  let enrollmentDetail =
+    selected.length === 1 ? 'In this course' : 'Across ' + selected.length + ' courses'
+  if (scope.ids.length === 2)
+    enrollmentDetail = scope.match === 'all' ? 'In both courses' : 'In one or both courses'
+  else if (scope.ids.length > 2)
+    enrollmentDetail = (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
   const watched = [...priority.values()].filter((r) => r.level !== 'Low').slice(0, 5)
   const plans = data.plans
     .filter(
-      (p) => p.studentId === student?.id && (courseId === 'all' || p.courseId === courseId) && !p.done,
+      (p) =>
+        p.studentId === student?.id &&
+        includesCourse(scope, p.courseId) &&
+        (!p.taskId || byId.has(p.taskId)) &&
+        !p.done,
     )
     .sort((a, b) => a.start.localeCompare(b.start))
   const [showUpcoming, setUpcoming] = useState(false)
@@ -545,7 +531,7 @@ export function Overview() {
           </p>
         </div>
         <div className="headActions">
-          <CourseFilter />
+          <CourseFilter label="Filter dashboard by course" />
           <AddMenu />
         </div>
       </div>
@@ -564,7 +550,7 @@ export function Overview() {
             icon={Users}
             label="Total students"
             value={String(list.length)}
-            detail={selected.length === 1 ? 'In this course' : 'Across ' + selected.length + ' courses'}
+            detail={enrollmentDetail}
             to="/students"
             tone="iris"
           />
@@ -692,15 +678,20 @@ export function Overview() {
         )}
         <Upcoming tasks={upcoming} onOpen={openUpcoming} />
         {showUpcoming && (
-          <UpcomingList tasks={upcoming} thisWeek={thisWeek} onClose={() => setUpcoming(false)} />
+          <UpcomingList
+            tasks={upcoming}
+            courses={scope.ids.length ? selected : []}
+            thisWeek={thisWeek}
+            onClose={() => setUpcoming(false)}
+          />
         )}
       </div>
     </div>
   )
 }
 export function AdvisorRoster() {
-  const { list, grades, priority } = useOverview(),
-    { navigate, data } = useWorkspace()
+  const { selected, list, grades, priority } = useOverview(),
+    { navigate } = useWorkspace()
   const [search, change] = useState('')
   const shown = list.filter((s) => (s.name + ' ' + s.email).toLowerCase().includes(search.toLowerCase()))
   return (
@@ -710,7 +701,7 @@ export function AdvisorRoster() {
           <h1>Student roster</h1>
           <p>Assessment averages and the highest open risk for each student</p>
         </div>
-        <CourseFilter />
+        <CourseFilter label="Filter dashboard by course" />
       </div>
       <section className="panel">
         <div className="acTitle">
@@ -749,7 +740,7 @@ export function AdvisorRoster() {
                   </td>
                   <td>{s.year}</td>
                   <td>
-                    {data.courses
+                    {selected
                       .filter((c) => s.courseIds.includes(c.id))
                       .map((c) => c.code)
                       .join(', ')}
