@@ -15,6 +15,8 @@ const hooks = registerHooks({
   },
 })
 const { handleApi } = await import('./api.ts')
+const { isAssigned, rawScore } = await import('../src/academic/types.ts')
+const { calculateRisks } = await import('../src/academic/risk.ts')
 hooks.deregister()
 
 function harness(t, live = false) {
@@ -317,4 +319,97 @@ test('limit independent deliveries per update and allow a reviewed follow-up for
   state = await call('POST', { id: last.id, version: state.version }, 'a', 200, '/api/retry')
   assert.equal(provider.length, 9)
   assert.equal(state.mail.filter((m) => m.status === 'sent').length, 9)
+})
+
+test('a missing course cutoff preserves legacy tasks, and exact percentages stay unrounded', () => {
+  const {
+    students: [student],
+    tasks: [task],
+    grades: [grade],
+  } = fixture()
+  assert.equal(isAssigned(student, task), true)
+  assert.equal(isAssigned(student, { ...task, courseId: 'other' }), false)
+  student.courseIds.push('other')
+  student.enrolledAt = { c: '2020-01-01T04:00:00-05:00' }
+  assert.equal(isAssigned(student, task), true)
+  const earlier = { ...task, due: '2020-01-01T08:59:59.999Z' }
+  assert.equal(isAssigned(student, earlier), false)
+  assert.equal(isAssigned(student, { ...earlier, courseId: 'other' }), true)
+  assert.equal(rawScore(grade, { ...task, maxPoints: 3 }), (2 / 3) * 100)
+})
+
+test('reject invalid enrollment dates and pre-enrollment references without changing saved data', async (t) => {
+  const { call, put } = harness(t)
+  const data = fixture()
+  data.grades = []
+  const at = '2022-06-01T13:00:00Z'
+  data.students[0].enrolledAt = { c: at }
+  const before = await put({ ...(await call()), data })
+  for (const enrolledAt of [
+    null,
+    [],
+    at,
+    { other: at },
+    { c: 0 },
+    { c: '2022-02-30T12:00:00Z' },
+    { c: 'invalid' },
+    { c: '2022-06-01T13:00:00' },
+  ]) {
+    const invalid = structuredClone(before)
+    invalid.data.students[0].enrolledAt = enrolledAt
+    await put(invalid, 422)
+  }
+  const linked = { id: 'link', studentId: 'learner', courseId: 'c', taskId: 'past', title: 'Study' }
+  const invalidLinks = [
+    { grades: fixture().grades },
+    { completed: { learner: ['past'] } },
+    { reminders: [{ ...linked, at, read: false }] },
+    { plans: [{ ...linked, start: at, minutes: 30, done: false }] },
+  ]
+  for (const invalid of invalidLinks) {
+    await put({ ...before, data: { ...before.data, ...invalid } }, 422)
+  }
+  assert.deepEqual(await call(), before)
+})
+
+test('re-enrolling a learner suppresses prior deadlines in risk and email, while new grades can raise an alert', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const data = fixture()
+  data.courses.push({ ...data.courses[0], id: 'other', code: 'B' })
+  data.students[0].courseIds.push('other')
+  data.tasks.push(
+    { ...data.tasks[1], id: 'old-exam', due: '2020-02-01T12:00:00Z' },
+    { ...data.tasks[0], id: 'other-task', courseId: 'other' },
+  )
+  let state = await put({ ...(await call()), data })
+  assert.deepEqual(await call(), state)
+  assert.ok(state.mail.some((m) => m.taskId === 'old-exam' && m.status === 'preview'))
+  state.data.students[0].courseIds = ['other']
+  state.data.grades = []
+  state = await put(state)
+  assert.deepEqual(state.mail, [])
+  const student = state.data.students[0]
+  student.courseIds.push('c')
+  student.enrolledAt = { c: '2022-06-01T09:00:00-04:00' }
+  student.emailOptIn = true
+  state.data.emailEnabled = true
+  state = await put(state)
+  assert.deepEqual(await call(), state)
+  assert.deepEqual(
+    calculateRisks(state.data)
+      .map((r) => r.taskId)
+      .sort(),
+    ['new', 'other-task'],
+  )
+  assert.deepEqual(state.mail, [])
+  assert.equal(provider.length, 0)
+  state.data.tasks.push({ ...data.tasks[0], id: 'at-cutoff', due: '2022-06-01T13:00:00Z' })
+  state.data.grades.push({ studentId: student.id, taskId: 'at-cutoff', points: 1 })
+  state = await put(state)
+  assert.deepEqual(
+    state.mail.map((m) => [m.taskId, m.status]),
+    [['new', 'sent']],
+  )
+  assert.equal(provider.length, 1)
+  assert.deepEqual(await call(), state)
 })

@@ -511,6 +511,15 @@ input::placeholder {
   align-items: center;
   gap: 24px;
 }
+.acToast.acConflict {
+  max-width: min(90vw, 550px);
+  gap: 14px;
+  line-height: 1.45;
+}
+.acConflict > svg {
+  flex: none;
+  color: #ffcd73;
+}
 .acToast button {
   display: grid;
   place-items: center;
@@ -789,6 +798,9 @@ td {
   letter-spacing: -0.04em;
 }
 .ring span {
+  max-width: 62%;
+  text-align: center;
+  line-height: 1.15;
   font-size: 0.8125rem;
   color: var(--muted);
 }
@@ -818,7 +830,8 @@ td {
 .riskLegend button span {
   color: #6c7990;
   font-size: 0.8125rem;
-  min-width: 30px;
+  min-width: 43px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 .modelLine {
@@ -944,6 +957,31 @@ td {
   color: var(--muted);
   display: block;
   margin-top: 3px;
+}
+.allDeadlines > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.allDeadlines h3 {
+  color: var(--blue);
+  margin: 20px 0 4px;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+.allDeadlines .dueTitle b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.allDeadlines .dueTitle > span {
+  line-height: 1.5;
+}
+.allDeadlines .dueItem {
+  scroll-margin-top: 76px;
+}
+.allDeadlines .dueItem svg {
+  flex: none;
 }
 .dueItem:first-of-type {
   padding-top: 8px;
@@ -1269,8 +1307,13 @@ td {
   }
 }
 @media (max-width: 375px) {
-  .riskLegend button span {
-    display: none;
+  .riskGraph {
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .riskLegend button {
+    gap: 5px;
   }
   .headActions .btn {
     font-size: 0.8rem;

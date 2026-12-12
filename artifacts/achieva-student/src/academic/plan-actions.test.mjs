@@ -1,0 +1,137 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  alertsFor,
+  assignedTasks,
+  linkedId,
+  saveReminder,
+  setPlanDone,
+  unreadAlerts,
+} from './plan-actions.ts'
+
+const noon = Date.parse('2026-09-08T12:00:00Z')
+const time = (minutes) => new Date(noon + minutes * 60_000).toISOString()
+const fixture = () => ({
+  students: [
+    { id: 's', courseIds: ['math'] },
+    { id: 'other', courseIds: ['math'] },
+  ],
+  plans: [
+    {
+      id: 'p1',
+      studentId: 's',
+      courseId: 'math',
+      title: 'Review',
+      start: time(30),
+      minutes: 60,
+      done: false,
+    },
+  ],
+  reminders: [
+    {
+      id: linkedId('p1'),
+      studentId: 's',
+      courseId: 'math',
+      title: 'Review',
+      at: time(15),
+      read: false,
+    },
+  ],
+  tasks: [],
+  completed: {},
+  dismissed: [],
+  grades: [],
+})
+
+test('completing from either screen suppresses the linked alert now and after its scheduled time', () => {
+  const d = fixture()
+  assert.equal(alertsFor(d, 's', [], noon)[0].later, true)
+  setPlanDone(d, 'p1', true)
+  assert.equal(d.plans[0].done, true)
+  assert.equal(d.reminders[0].read, true)
+  assert.deepEqual(alertsFor(d, 's', [], noon), [])
+  assert.equal(unreadAlerts(d, 's', [], Date.parse(time(15))), 0)
+  setPlanDone(d, 'p1', false)
+  assert.equal(d.reminders.length, 1)
+  assert.equal(alertsFor(d, 's', [], noon)[0].later, true)
+  assert.equal(unreadAlerts(d, 's', [], Date.parse(time(15))), 1)
+  d.reminders[0].read = true
+  setPlanDone(d, 'p1', false)
+  assert.equal(d.reminders[0].read, true, 'a duplicate reopen must preserve an acknowledgement')
+})
+
+test('legacy Overview records with done=true but read=false stay muted without altering unrelated reminders', () => {
+  const d = fixture()
+  d.plans[0].done = true
+  d.reminders.push({ ...d.reminders[0], id: 'custom', at: time(-5) })
+  d.reminders.push({ ...d.reminders[0], id: 'otherReminder', studentId: 'other', at: time(-5) })
+  assert.deepEqual(
+    alertsFor(d, 's', [], noon).map((a) => a.id),
+    ['custom'],
+  )
+  assert.equal(unreadAlerts(d, 's', [], Date.parse(time(30))), 1)
+  assert.equal(unreadAlerts(d, 'other', [], noon), 1)
+  setPlanDone(d, 'p1', true)
+  assert.deepEqual(
+    d.reminders.map((r) => r.read),
+    [true, false, false],
+  )
+})
+
+test('adding, editing or rescheduling a completed plan reminder leaves it inactive until reopen', () => {
+  const d = fixture()
+  const reminder = d.reminders.pop()
+  setPlanDone(d, 'p1', true)
+  saveReminder(d, reminder)
+  assert.equal(d.reminders[0].read, true)
+  saveReminder(d, { ...reminder, title: 'New title', at: time(45), read: false })
+  assert.equal(d.reminders.length, 1)
+  assert.equal(d.reminders[0].read, true)
+  assert.deepEqual(alertsFor(d, 's', [], noon), [])
+  setPlanDone(d, 'p1', false)
+  const [item] = alertsFor(d, 's', [], noon)
+  assert.equal(item.later, true)
+  assert.equal(item.title, 'New title')
+  assert.equal(item.at, time(45))
+  d.reminders = []
+  setPlanDone(d, 'p1', true)
+  setPlanDone(d, 'p1', false)
+  assert.deepEqual(d.reminders, [], 'removing a linked alert is permanent')
+})
+
+test('the planner, custom alerts, risk warnings and deadline checks respect enrollment cutoffs', () => {
+  const d = fixture()
+  const student = d.students[0]
+  student.enrolledAt = { math: time(0) }
+  d.tasks = [
+    { id: 'old', courseId: 'math', title: 'Past exam', due: time(-1) },
+    { id: 'current', courseId: 'math', title: 'Current quiz', due: time(0) },
+    { id: 'off', courseId: 'art', title: 'Other course', due: time(1) },
+  ]
+  d.plans[0].taskId = 'old'
+  d.reminders.push({
+    id: 'custom',
+    studentId: 's',
+    taskId: 'old',
+    title: 'Old task',
+    at: time(-2),
+    read: false,
+  })
+  assert.deepEqual([...assignedTasks(d, student).keys()], ['current'])
+  assert.deepEqual([...assignedTasks(d, d.students[1]).keys()], ['old', 'current'])
+  const risks = [{ studentId: 's', taskId: 'old', level: 'High' }]
+  assert.deepEqual(
+    alertsFor(d, 's', risks, noon).map((a) => a.id),
+    ['due:s:current'],
+  )
+  risks.push({ studentId: 's', taskId: 'current', level: 'High' })
+  assert.deepEqual(
+    alertsFor(d, 's', risks, noon).map((a) => a.id),
+    ['risk:s:current'],
+  )
+  d.completed.s = ['current']
+  assert.equal(unreadAlerts(d, 's', risks, noon), 0)
+  d.completed.s = []
+  d.grades.push({ studentId: 's', taskId: 'current', points: 92 })
+  assert.equal(unreadAlerts(d, 's', risks, noon), 0)
+})

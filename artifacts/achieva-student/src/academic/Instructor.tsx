@@ -13,10 +13,13 @@ import {
 } from 'lucide-react'
 import { useWorkspace, Modal } from './workspace'
 import {
+  averageGrade,
   dateLabel,
   id,
+  isAssigned,
   kinds,
   localInput,
+  rawScore,
   score,
   type Data,
   type Grade,
@@ -24,6 +27,7 @@ import {
   type Student,
   type Task,
 } from './types'
+import { dropEnrollment } from './enrollment'
 import './instructor.css'
 
 const query = () => new URLSearchParams(window.location.search)
@@ -281,29 +285,6 @@ function Confirm({ info, close }: { info: Confirmation; close: () => void }) {
     </Modal>
   )
 }
-function dropEnrollment(d: Data, sid: string, removed: string[], all = false) {
-  const taskIds = new Set(d.tasks.filter((t) => removed.includes(t.courseId)).map((t) => t.id))
-  d.grades = d.grades.filter((g) => g.studentId !== sid || (!all && !taskIds.has(g.taskId)))
-  d.plans = d.plans.filter(
-    (p) =>
-      p.studentId !== sid || (!all && !removed.includes(p.courseId) && !taskIds.has(p.taskId ?? '')),
-  )
-  d.reminders = d.reminders.filter(
-    (r) =>
-      r.studentId !== sid ||
-      (!all && !removed.includes(r.courseId ?? '') && !taskIds.has(r.taskId ?? '')),
-  )
-  d.dismissed = d.dismissed.filter(
-    (k) =>
-      !(k.startsWith('risk:' + sid + ':') || k.startsWith('due:' + sid + ':')) ||
-      (!all && !taskIds.has(k.split(':').pop()!)),
-  )
-  if (all) {
-    delete d.completed[sid]
-    for (const key of Object.keys(d.preferences))
-      if (key.startsWith(sid + ':')) delete d.preferences[key]
-  } else if (d.completed[sid]) d.completed[sid] = d.completed[sid].filter((t) => !taskIds.has(t))
-}
 function StudentEditor({ original, close }: { original?: Student; close: () => void }) {
   const { data, courseId, save, busy, emailConfigured } = useWorkspace()
   const [record, setRecord] = useState<Student>(
@@ -319,6 +300,10 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
   )
   const [error, setError] = useState('')
   const [confirmed, setConfirmed] = useState(false)
+  const [includePast, setIncludePast] = useState(false)
+  const added = record.courseIds.filter((c) => !original?.courseIds.includes(c))
+  const now = Date.now()
+  const past = data.tasks.filter((t) => added.includes(t.courseId) && Date.parse(t.due) < now).length
   const removed = original?.courseIds.filter((c) => !record.courseIds.includes(c)) ?? []
   const isSample = original?.demo
   const changedAddress = original && original.email.toLowerCase() !== record.email.trim().toLowerCase()
@@ -327,8 +312,13 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
     setRecord({ ...record, ...change })
   }
   async function submit() {
+    const enrolledAt = { ...original?.enrolledAt }
+    for (const cid of removed) delete enrolledAt[cid]
+    const start = new Date().toISOString()
+    if (!includePast) for (const cid of added) enrolledAt[cid] = start
     const student = {
       ...record,
+      enrolledAt: Object.keys(enrolledAt).length ? enrolledAt : undefined,
       name: record.name.trim(),
       email: record.email.trim().toLowerCase(),
       emailOptIn: !isSample && !changedAddress && record.emailOptIn,
@@ -402,6 +392,8 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
                 checked={record.courseIds.includes(c.id)}
                 onChange={(e) => {
                   setConfirmed(false)
+                  if (!e.target.checked && added.length === 1 && added.includes(c.id))
+                    setIncludePast(false)
                   update({
                     courseIds: e.target.checked
                       ? [...record.courseIds, c.id]
@@ -415,6 +407,24 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
             </label>
           ))}
         </fieldset>
+        {added.length > 0 && (
+          <div className="insEnrollment">
+            <label className="insCheck">
+              <input
+                type="checkbox"
+                checked={includePast}
+                onChange={(e) => setIncludePast(e.target.checked)}
+                aria-describedby="insEnrollmentDetails"
+              />
+              Include past tasks
+            </label>
+            <p className="insHelp" id="insEnrollmentDetails" aria-live="polite">
+              {labelCount(past, 'task')} due before enrollment will be{' '}
+              {includePast ? 'included' : 'skipped'}.
+              {original && ' This choice applies only to newly added courses.'}
+            </p>
+          </div>
+        )}
         {removed.length > 0 && (
           <label className="insWarning insCheck">
             <input
@@ -495,11 +505,11 @@ function StudentSummary({
           {data.courses
             .filter((c) => s.courseIds.includes(c.id))
             .map((c) => {
-              const tasks = data.tasks.filter((t) => t.courseId === c.id)
+              const tasks = data.tasks.filter((t) => t.courseId === c.id && isAssigned(s, t))
               const scores = data.grades
                 .filter((g) => g.studentId === s.id && tasks.some((t) => t.id === g.taskId))
                 .map((g) =>
-                  score(
+                  rawScore(
                     g,
                     tasks.find((t) => t.id === g.taskId)!,
                   ),
@@ -522,8 +532,11 @@ function StudentSummary({
                       {scores.length} of {tasks.length} graded
                       {high.length ? ' · ' + high.length + ' open high-risk' : ''}
                     </small>
+                    {s.enrolledAt?.[c.id] && (
+                      <small>Tasks due from {dateLabel(s.enrolledAt[c.id])}</small>
+                    )}
                   </div>
-                  <b>{avg(scores)}</b>
+                  <b>{averageGrade(scores)}</b>
                 </div>
               )
             })}
@@ -550,11 +563,6 @@ function StudentSummary({
       </div>
     </Modal>
   )
-}
-function avg(values: number[]) {
-  return values.length
-    ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10 + '%'
-    : '—'
 }
 function gradeInfo(data: Data) {
   const taskMap = new Map(data.tasks.map((t) => [t.id, t]))
@@ -584,13 +592,21 @@ export function Students() {
     return results
       .map((s) => {
         const values = data.grades
-          .filter(
-            (g) =>
+          .filter((g) => {
+            const t = taskMap.get(g.taskId)
+            return (
               g.studentId === s.id &&
-              (courseId === 'all' || taskMap.get(g.taskId)?.courseId === courseId),
-          )
-          .map((g) => score(g, taskMap.get(g.taskId)!))
-        return { s, values, mean: values.length ? values.reduce((a, b) => a + b) / values.length : null }
+              t &&
+              isAssigned(s, t) &&
+              (courseId === 'all' || t.courseId === courseId)
+            )
+          })
+          .map((g) => rawScore(g, taskMap.get(g.taskId)!))
+        return {
+          s,
+          values,
+          mean: values.length ? values.reduce((a, b) => a + b) / values.length : null,
+        }
       })
       .sort((a, b) => {
         if (order === 'name') return byName(a.s, b.s)
@@ -703,7 +719,7 @@ export function Students() {
                       </div>
                     </td>
                     <td>
-                      <strong>{avg(values)}</strong>
+                      <strong>{averageGrade(values)}</strong>
                     </td>
                     <td>
                       {canEdit ? (
@@ -811,14 +827,41 @@ function TaskEditor({ original, close }: { original?: Task; close: (task?: Task)
     const updated = {
       ...task,
       title: task.title.trim(),
-      due: new Date(due).toISOString(),
+      due:
+        original && due === localInput(new Date(original.due))
+          ? original.due
+          : new Date(due).toISOString(),
       maxPoints: Number(max),
+    }
+    const excluded =
+      original && updated.due !== original.due
+        ? data.students.filter((s) => isAssigned(s, original) && !isAssigned(s, updated))
+        : []
+    if (excluded.length) {
+      const linked = new Set(
+        [...grades, ...data.plans, ...data.reminders]
+          .filter((item) => item.taskId === task.id)
+          .map((item) => item.studentId),
+      )
+      const affected = excluded.find((s) => linked.has(s.id) || data.completed[s.id]?.includes(task.id))
+      if (affected)
+        return setError(
+          'This task has a grade, plan, alert or completion for ' +
+            affected.name +
+            '. Choose a due date on or after their enrollment.',
+        )
     }
     if (
       await save(
         (d) => {
           if (original) d.tasks = d.tasks.map((t) => (t.id === task.id ? updated : t))
           else d.tasks.push(updated)
+          if (excluded.length) {
+            const stale = new Set(
+              excluded.flatMap((s) => ['due:' + s.id + ':' + task.id, 'risk:' + s.id + ':' + task.id]),
+            )
+            d.dismissed = d.dismissed.filter((key) => !stale.has(key))
+          }
         },
         original ? 'Task updated' : 'Task added',
       )
@@ -893,7 +936,10 @@ function TaskEditor({ original, close }: { original?: Task; close: (task?: Task)
             min="1900-01-01T00:00"
             max="2200-12-31T23:59"
             value={due}
-            onChange={(e) => setDue(e.target.value)}
+            onChange={(e) => {
+              setDue(e.target.value)
+              setError('')
+            }}
           />
         </label>
         {revise && (
@@ -936,13 +982,14 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
   const current = lookup(studentId, taskId)
   const task = data.tasks.find((t) => t.id === taskId)
   const student = data.students.find((s) => s.id === studentId)
-  const courses = data.courses.filter(
-    (c) =>
-      (courseId === 'all' || courseId === c.id || initial.fixed) &&
-      (!student || student.courseIds.includes(c.id)),
+  const assigned = data.tasks.filter(
+    (t) =>
+      (courseId === 'all' || courseId === t.courseId || initial.fixed) &&
+      (!student || isAssigned(student, t)),
   )
+  const courses = data.courses.filter((c) => assigned.some((t) => t.courseId === c.id))
   const students = data.students
-    .filter((s) => courseId === 'all' || s.courseIds.includes(courseId) || s.id === initial.studentId)
+    .filter((s) => (task ? isAssigned(s, task) : courseId === 'all' || s.courseIds.includes(courseId)))
     .sort(byName)
   const change = (s: string, t: string) => {
     setError('')
@@ -953,7 +1000,8 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
   async function submit() {
     if (
       !task ||
-      !student?.courseIds.includes(task.courseId) ||
+      !student ||
+      !isAssigned(student, task) ||
       !points.trim() ||
       !Number.isFinite(Number(points)) ||
       Number(points) < 0 ||
@@ -990,7 +1038,7 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
             required
             onChange={(e) => {
               const next = students.find((s) => s.id === e.target.value)
-              change(e.target.value, task && next?.courseIds.includes(task.courseId) ? task.id : '')
+              change(e.target.value, task && next && isAssigned(next, task) ? task.id : '')
             }}
           >
             <option value="">Choose student</option>
@@ -1004,7 +1052,7 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
         <label className="field">
           Task
           <select
-            disabled={initial.fixed || !student}
+            disabled={initial.fixed}
             value={taskId}
             required
             onChange={(e) => change(studentId, e.target.value)}
@@ -1012,7 +1060,7 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
             <option value="">Choose task</option>
             {courses.map((c) => (
               <optgroup key={c.id} label={c.code + ' · ' + c.name}>
-                {data.tasks
+                {assigned
                   .filter((t) => t.courseId === c.id)
                   .map((t) => (
                     <option key={t.id} value={t.id}>
@@ -1023,8 +1071,11 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
             ))}
           </select>
         </label>
-        {student && !courses.some((c) => data.tasks.some((t) => t.courseId === c.id)) && (
-          <p className="insHelp">Add a task in this student’s course before assigning a grade.</p>
+        {student && !assigned.length && (
+          <p className="insHelp">This student has no eligible tasks. Add a task due after enrollment.</p>
+        )}
+        {task && !students.length && (
+          <p className="insHelp">No students were enrolled by this deadline. Choose another task.</p>
         )}
         {current && (
           <div className="insHelp">
@@ -1062,7 +1113,10 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
           <button type="button" className="btn" disabled={busy} onClick={() => close()}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || !task || !student}>
+          <button
+            className="btn primary"
+            disabled={busy || !task || !student || !isAssigned(student, task)}
+          >
             {current ? 'Save changes' : 'Add grade'}
           </button>
         </div>
@@ -1082,13 +1136,16 @@ export function Gradebook() {
   const [edit, setEdit] = useState<Task | 'new'>()
   const [target, setTarget] = useState<GradeTarget>()
   const [confirm, setConfirm] = useState<Confirmation>()
-  const { taskMap, grades } = useMemo(() => gradeInfo(data), [data])
+  const { grades } = useMemo(() => gradeInfo(data), [data])
   useDeepLink((params) => {
     const s = data.students.find((v) => v.id === params.get('student'))
-    const t = data.tasks.find((v) => v.id === params.get('task'))
+    const t = data.tasks.find((v) => v.id === params.get('task') && (!s || isAssigned(s, v)))
     if (s || t) {
-      if (t) setCourseId(t.courseId)
-      else if (s && courseId !== 'all' && !s.courseIds.includes(courseId)) setCourseId('all')
+      if (
+        courseId !== 'all' &&
+        ((t && t.courseId !== courseId) || (s && !s.courseIds.includes(courseId)))
+      )
+        setCourseId('all')
       setTab('grades')
       setSearch('')
       setStatus('')
@@ -1112,7 +1169,7 @@ export function Gradebook() {
   )
   const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
   const studentFilter = students.find((s) => s.id === sid)
-  const taskFilter = tasks.find((t) => t.id === tid)
+  const taskFilter = tasks.find((t) => t.id === tid && (!studentFilter || isAssigned(studentFilter, t)))
   useEffect(() => {
     if (sid && !studentFilter) setSid('')
     if (tid && !taskFilter) setTid('')
@@ -1122,11 +1179,11 @@ export function Gradebook() {
     if (tab !== 'grades') return []
     const result = (taskFilter ? [taskFilter] : tasks).flatMap((t) =>
       (studentFilter ? [studentFilter] : students)
-        .filter((s) => s.courseIds.includes(t.courseId))
+        .filter((s) => isAssigned(s, t))
         .map((s) => {
           const key = keyOf({ studentId: s.id, taskId: t.id })
           const g = grades.get(key)
-          return { s, t, g, key, value: g ? score(g, t) : null }
+          return { s, t, g, key, value: g ? rawScore(g, t) : null }
         })
         .filter(
           ({ s, g }) =>
@@ -1163,7 +1220,20 @@ export function Gradebook() {
     setStatus('')
     setSid('')
     setTid('')
+    setOrder('recorded')
   }
+  const hasFilters = search || sid || tid || status || courseId !== 'all' || order !== 'recorded'
+  const clearFilters = hasFilters && (
+    <button
+      className="insLink"
+      onClick={() => {
+        clear()
+        setCourseId('all')
+      }}
+    >
+      Clear filters
+    </button>
+  )
   function openGrades(id: string) {
     clear()
     setTid(id)
@@ -1284,14 +1354,8 @@ export function Gradebook() {
                 aria-label="Filter by student"
                 onChange={(e) => {
                   setSid(e.target.value)
-                  if (
-                    taskFilter &&
-                    e.target.value &&
-                    !students
-                      .find((s) => s.id === e.target.value)
-                      ?.courseIds.includes(taskFilter.courseId)
-                  )
-                    setTid('')
+                  const next = students.find((s) => s.id === e.target.value)
+                  if (taskFilter && next && !isAssigned(next, taskFilter)) setTid('')
                 }}
               >
                 <option value="">All students</option>
@@ -1308,7 +1372,7 @@ export function Gradebook() {
               >
                 <option value="">All tasks</option>
                 {tasks
-                  .filter((t) => !studentFilter || studentFilter.courseIds.includes(t.courseId))
+                  .filter((t) => !studentFilter || isAssigned(studentFilter, t))
                   .map((t) => (
                     <option key={t.id} value={t.id}>
                       {courseLabel(t.courseId)} · {t.title}
@@ -1335,13 +1399,10 @@ export function Gradebook() {
             </div>
             <div className="insMeta">
               <span>
-                {recorded.length} of {rows.length} graded · {avg(recorded.map((r) => r.value!))} average
+                {recorded.length} of {rows.length} graded · {averageGrade(recorded.map((r) => r.value!))}{' '}
+                average
               </span>
-              {(search || sid || tid || status) && (
-                <button className="insLink" onClick={clear}>
-                  Clear filters
-                </button>
-              )}
+              {clearFilters}
             </div>
             <SelectionBar
               count={selection.selected.length}
@@ -1364,8 +1425,13 @@ export function Gradebook() {
                     </tr>
                   </thead>
                   <tbody>
-                    {gradePage.rows.map(({ s, t, g, key, value }) => {
-                      const open = () => setTarget({ studentId: s.id, taskId: t.id, fixed: true })
+                    {gradePage.rows.map(({ s, t, g, key }) => {
+                      const open = () =>
+                        setTarget({
+                          studentId: s.id,
+                          taskId: t.id,
+                          fixed: true,
+                        })
                       return (
                         <tr key={key}>
                           <td className="insTick">
@@ -1384,7 +1450,7 @@ export function Gradebook() {
                           </td>
                           <td>{dateLabel(t.due)}</td>
                           <td>{g ? g.points + ' / ' + t.maxPoints : '—'}</td>
-                          <td>{g ? <b>{value}%</b> : <span className="insTag">Ungraded</span>}</td>
+                          <td>{g ? <b>{score(g, t)}%</b> : <span className="insTag">Ungraded</span>}</td>
                           <td>
                             {g ? (
                               <div className="insRow">
@@ -1437,6 +1503,7 @@ export function Gradebook() {
             <div className="insBar">
               <Finder value={search} change={setSearch} label="Find a task, type or course" />
               <span className="insHelp">{labelCount(taskRows.length, 'task')}</span>
+              {clearFilters}
             </div>
             {taskPage.rows.length ? (
               <div className="tableWrap">
@@ -1453,8 +1520,11 @@ export function Gradebook() {
                   </thead>
                   <tbody>
                     {taskPage.rows.map((t) => {
-                      const count = students.filter((s) => s.courseIds.includes(t.courseId)).length
-                      const recorded = data.grades.filter((g) => g.taskId === t.id).length
+                      const eligible = students.filter((s) => isAssigned(s, t))
+                      const count = eligible.length
+                      const recorded = eligible.filter((s) =>
+                        grades.has(keyOf({ studentId: s.id, taskId: t.id })),
+                      ).length
                       return (
                         <tr key={t.id}>
                           <td>
@@ -1471,7 +1541,11 @@ export function Gradebook() {
                               {recorded} of {count}
                             </button>
                             <div className="insProgress">
-                              <i style={{ width: progress(count, recorded) + '%' }} />
+                              <i
+                                style={{
+                                  width: progress(count, recorded) + '%',
+                                }}
+                              />
                             </div>
                           </td>
                           <td>

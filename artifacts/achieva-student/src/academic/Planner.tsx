@@ -24,17 +24,26 @@ import { Modal, useWorkspace } from './workspace'
 import {
   dateLabel,
   id,
+  isAssigned,
   localInput,
   type Data,
   type Plan,
   type Reminder,
-  type Risk,
   type Student,
   type Task,
 } from './types'
+import {
+  alertsFor,
+  assignedTasks,
+  gradedIds,
+  linkedId,
+  saveReminder,
+  setPlanDone,
+  type AlertItem,
+} from './plan-actions'
+export { unreadAlerts } from './plan-actions'
 import './planner.css'
 
-const hour = 3_600_000
 const localDay = (date: Date) => localInput(date).slice(0, 10)
 const dayText = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const timeText = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
@@ -44,9 +53,6 @@ const duration = (minutes: number) =>
   minutes < 60
     ? minutes + ' min'
     : Math.floor(minutes / 60) + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '')
-const linkedId = (planId: string) => 'plan-' + planId
-const gradedIds = (data: Data, sid: string) =>
-  new Set(data.grades.filter((g) => g.studentId === sid).map((g) => g.taskId))
 function useClock() {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -59,63 +65,6 @@ function useClock() {
     }
   }, [])
   return now
-}
-
-type AlertItem = {
-  id: string
-  type: 'risk' | 'due' | 'personal'
-  read: boolean
-  at: string
-  title: string
-  later: boolean
-  task?: Task
-  courseId?: string
-  reminder?: Reminder
-}
-function alertsFor(data: Data, sid: string, risks: Risk[], now: number): AlertItem[] {
-  const student = data.students.find((s) => s.id === sid)
-  if (!student) return []
-  const high = new Set(
-    risks.filter((r) => r.studentId === sid && r.level === 'High').map((r) => r.taskId),
-  )
-  const done = gradedIds(data, sid)
-  for (const taskId of data.completed[sid] ?? []) done.add(taskId)
-  const items: AlertItem[] = data.reminders
-    .filter((r) => r.studentId === sid)
-    .map((r) => ({
-      id: r.id,
-      type: 'personal',
-      read: r.read,
-      at: r.at,
-      title: r.title,
-      later: !r.read && Date.parse(r.at) > now,
-      courseId: r.courseId,
-      reminder: r,
-      task: data.tasks.find((t) => t.id === r.taskId && student.courseIds.includes(t.courseId)),
-    }))
-  for (const task of data.tasks) {
-    if (!student.courseIds.includes(task.courseId) || done.has(task.id)) continue
-    const remaining = Date.parse(task.due) - now
-    const type = high.has(task.id) ? 'risk' : 'due'
-    if (type === 'due' && remaining > 48 * hour) continue
-    const key = type + ':' + sid + ':' + task.id
-    items.push({
-      id: key,
-      type,
-      read: data.dismissed.includes(key),
-      at: task.due,
-      title: task.title,
-      task,
-      later: false,
-      courseId: task.courseId,
-    })
-  }
-  const rank = (item: AlertItem) => (item.later ? 1 : item.read ? 2 : 0)
-  return items.sort((a, b) => rank(a) - rank(b) || Date.parse(a.at) - Date.parse(b.at))
-}
-
-export function unreadAlerts(data: Data, studentId: string, risks: Risk[], now = Date.now()) {
-  return alertsFor(data, studentId, risks, now).filter((a) => !a.read && !a.later).length
 }
 
 function setRead(draft: Data, sid: string, item: AlertItem, read: boolean) {
@@ -187,7 +136,7 @@ function EditItem({ student, editor, close }: EditorProps) {
   )
   const [taskId, setTask] = useState(editor.item?.taskId ?? editor.task?.id ?? '')
   const taskOptions = data.tasks
-    .filter((t) => t.courseId === course)
+    .filter((t) => t.courseId === course && isAssigned(student, t))
     .sort((a, b) => Date.parse(b.due) - Date.parse(a.due))
   const task = taskOptions.find((t) => t.id === taskId)
   const [title, setTitle] = useState(
@@ -242,22 +191,23 @@ function EditItem({ student, editor, close }: EditorProps) {
             id: key,
             studentId: sid,
             courseId: course,
-            taskId: taskId || undefined,
+            taskId: task?.id,
             title: name,
             start,
             minutes: +minutes,
-            done: plan?.done ?? false,
+            done: d.plans.find((p) => p.id === key && p.studentId === sid)?.done ?? false,
           }
           d.plans = d.plans.filter((p) => p.studentId !== sid || p.id !== key)
           d.plans.push(updated)
-          d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== linkedId(key))
-          if (lead !== 'none') {
+          if (lead === 'none') {
+            d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== linkedId(key))
+          } else {
             const delta =
               lead === 'keep' && related && plan
                 ? Date.parse(plan.start) - Date.parse(related.at)
                 : Number(lead) * 60000
             const time = new Date(+at - delta).toISOString()
-            d.reminders.push({
+            saveReminder(d, {
               id: linkedId(key),
               studentId: sid,
               taskId: updated.taskId,
@@ -268,13 +218,12 @@ function EditItem({ student, editor, close }: EditorProps) {
             })
           }
         } else {
-          d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== key)
-          d.reminders.push({
+          saveReminder(d, {
             id: key,
             studentId: sid,
             title: name,
             courseId: course || undefined,
-            taskId: taskId || undefined,
+            taskId: task?.id,
             at: start,
             read: reminder?.at === start ? reminder.read : false,
           })
@@ -387,7 +336,9 @@ function EditItem({ student, editor, close }: EditorProps) {
             <p>
               Times use {Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ')}.{' '}
               {planMode
-                ? ''
+                ? plan?.done && lead !== 'none'
+                  ? 'This alert stays paused until you reopen the completed plan.'
+                  : ''
                 : 'Your reminder appears in Alerts and becomes unread at the selected time.'}
             </p>
           </>
@@ -426,9 +377,7 @@ function useEditor(type: Editor['type'], student: Student) {
     if (params.get('new') !== '1') return
     // Consume the deep link once without discarding the selected day on save.
     window.history.replaceState(window.history.state, '', window.location.pathname)
-    const task = data.tasks.find(
-      (t) => t.id === params.get('task') && student.courseIds.includes(t.courseId),
-    )
+    const task = data.tasks.find((t) => t.id === params.get('task') && isAssigned(student, t))
     if (type === 'reminder' || student.courseIds.length) setEditor({ type, task })
   }, [query, student.id, type])
   function dismiss() {
@@ -470,15 +419,16 @@ function PlanPage({ student }: { student: Student }) {
   const { data, courseId, setCourseId, save, busy, navigate } = useWorkspace()
   const now = useClock()
   const { editor, setEditor, dismiss } = useEditor('plan', student)
+  const assigned = assignedTasks(data, student)
+  const studentPlans = data.plans.filter(
+    (p) => p.studentId === student.id && (!p.taskId || assigned.has(p.taskId)),
+  )
   const [day, setDay] = useState(() => {
     const today = new Date()
-    const next = data.plans
+    const next = studentPlans
       .filter(
         (p) =>
-          p.studentId === student.id &&
-          !p.done &&
-          (courseId === 'all' || p.courseId === courseId) &&
-          Date.parse(p.start) >= +today,
+          !p.done && (courseId === 'all' || p.courseId === courseId) && Date.parse(p.start) >= +today,
       )
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0]
     // Highlight a real session when one is already scheduled this week.
@@ -494,11 +444,11 @@ function PlanPage({ student }: { student: Student }) {
   const sid = student.id
   const graded = gradedIds(data, sid)
   const marked = data.completed[sid] ?? []
-  const tasks = data.tasks
+  const tasks = Array.from(assigned.values())
     .filter((t) => code(t.courseId) && !graded.has(t.id))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
-  const plans = data.plans
-    .filter((p) => p.studentId === sid && code(p.courseId))
+  const plans = studentPlans
+    .filter((p) => code(p.courseId))
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
   const weekStart = shift(day, -((day.getDay() + 6) % 7))
   const days = Array.from({ length: 7 }, (_, i) => shift(weekStart, i))
@@ -513,15 +463,7 @@ function PlanPage({ student }: { student: Student }) {
   const studied = sessions.filter((p) => p.done).reduce((n, p) => n + p.minutes, 0)
   const overdue = tasks.filter((t) => Date.parse(t.due) < now && !marked.includes(t.id)).length
   function completePlan(p: Plan) {
-    void save(
-      (d) => {
-        const plan = d.plans.find((item) => item.id === p.id && item.studentId === sid)
-        if (plan) plan.done = !p.done
-        const r = d.reminders.find((item) => item.id === linkedId(p.id) && item.studentId === sid)
-        if (r) r.read = !p.done
-      },
-      p.done ? 'Plan reopened' : 'Study plan completed',
-    )
+    void save((d) => setPlanDone(d, p.id, !p.done), p.done ? 'Plan reopened' : 'Study plan completed')
   }
   function completeTask(t: Task) {
     const done = marked.includes(t.id)
@@ -544,7 +486,7 @@ function PlanPage({ student }: { student: Student }) {
     info: [
       code(plan.courseId),
       duration(plan.minutes),
-      data.tasks.find((t) => t.id === plan.taskId)?.title,
+      plan.taskId ? assigned.get(plan.taskId)?.title : undefined,
     ]
       .filter(Boolean)
       .join(' · '),

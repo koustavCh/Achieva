@@ -1,4 +1,4 @@
-import type { Data, Kind, Risk, Task } from './types'
+import { isAssigned, type Data, type Kind, type Risk, type Task } from './types.ts'
 
 export const MODEL_INFO =
   'This illustrative logistic regression estimates the chance of scoring below 70% on a task. It uses earlier course grades, recent changes, task type and nearby deadlines. It was fitted to synthetic examples and has not been validated on student outcomes.'
@@ -60,7 +60,7 @@ function estimate(studentId: string, task: Task, history: History, nearby: numbe
 }
 
 /**
- * Score every enrolled task, including historical tasks. Callers select which are actionable.
+ * Score each assigned task, including past tasks due during the student's enrollment.
  * History for task T includes only graded work in its own course due strictly before T
  * and no later than now. Deadline density uses only the schedule, never other outcomes.
  */
@@ -77,8 +77,8 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
 
   const risks: Risk[] = []
   for (const student of data.students) {
-    const courses = new Set(student.courseIds)
-    const schedule = timeline.filter((t) => courses.has(t.task.courseId))
+    // Apply enrollment cutoffs once for prediction targets, grade history and competing deadlines.
+    const schedule = timeline.filter(({ task }) => isAssigned(student, task))
     const grades = gradeBook.get(student.id)
     const history = new Map<string, History>()
     let left = 0,
@@ -88,7 +88,11 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
       // Sliding window of nearby deadlines across this student's enrolled courses.
       while (left < schedule.length && schedule[left].date < date - THREE_DAYS) left++
       while (right < schedule.length && schedule[right].date <= date + THREE_DAYS) right++
-      while (graded < schedule.length && schedule[graded].date < date && schedule[graded].date <= now) {
+      while (
+        graded < schedule.length &&
+        schedule[graded].date < date &&
+        schedule[graded].date <= now
+      ) {
         const { task: past, date: when } = schedule[graded++]
         const points = grades?.get(past.id)
         if (points === undefined || !Number.isFinite(points) || !(past.maxPoints > 0)) continue
@@ -106,7 +110,12 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
         history.set(past.courseId, h)
       }
       risks.push(
-        estimate(student.id, task, history.get(task.courseId) ?? EMPTY, Math.max(0, right - left - 1)),
+        estimate(
+          student.id,
+          task,
+          history.get(task.courseId) ?? EMPTY,
+          Math.max(0, right - left - 1),
+        ),
       )
     }
   }

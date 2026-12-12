@@ -24,7 +24,7 @@ import {
   LogOut,
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
-import { type Data, type State, type View, type Workspace } from './academic/types'
+import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
 import { calculateRisks } from './academic/risk'
 import { Students, Gradebook } from './academic/Instructor'
 import { Planner, Alerts, unreadAlerts } from './academic/Planner'
@@ -117,6 +117,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
       if (e.key === 'Escape') setPop('')
       if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !document.querySelector('dialog[open]')) {
         e.preventDefault()
+        setPop('')
         setSearch('')
         setDialog('search')
       }
@@ -165,7 +166,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         }))
       : []),
     ...data.tasks
-      .filter((t) => relevant(t.courseId))
+      .filter((t) => !personal || (student && isAssigned(student, t)))
       .sort((a, b) => b.due.localeCompare(a.due))
       .map((t) => ({
         url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
@@ -342,7 +343,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
       {dialog === 'search' && (
         <Modal title="Search workspace" onClose={() => setDialog('')}>
           <input
-            autoFocus
+            data-initial-focus
             type="search"
             style={{ width: '100%' }}
             value={search}
@@ -428,6 +429,8 @@ export default function App() {
   const [state, setState] = useState<State>()
   const [route, setRoute] = useState(current)
   const [visit, setVisit] = useState(0)
+  const [conflict, setConflict] = useState('')
+  const [revision, setRevision] = useState(0)
   const [view, setView] = useState<View>(initialView)
   const [activeId, setActive] = useState(sessionStorage.getItem('ach-student') || '')
   const [courseId, setCourseId] = useState('all')
@@ -447,10 +450,13 @@ export default function App() {
             ? 'Sign in to ChatGPT to open this private workspace.'
             : 'The workspace could not be loaded. Please retry.',
         )
-      setState(await res.json())
+      const loaded: State = await res.json()
+      setState(loaded)
       setError('')
+      return loaded
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open the workspace.')
+      return undefined
     }
   }
   useEffect(() => {
@@ -498,11 +504,35 @@ export default function App() {
         body: JSON.stringify({ version: state.version, ...(retry ? { id: retry } : { data }) }),
       })
       if (res.status === 409) {
-        await load()
-        throw Error('A newer change was loaded. Review your entries and try again.')
+        // Discard stale confirmation closures and selections. Never replay a destructive action.
+        setToast('')
+        const latest = await load()
+        if (!latest) {
+          setState(undefined)
+          return false
+        }
+        setCourseId('all')
+        setRevision((v) => v + 1)
+        if (view === 'student' && student && !latest.data.students.some((s) => s.id === student.id)) {
+          sessionStorage.removeItem('ach-student')
+          setActive('')
+          switchView('instructor')
+          setConflict(
+            'This student was removed in another window. Your action was cancelled and you are back in Instructor view.',
+          )
+          return false
+        }
+        setRoute(current())
+        setConflict(
+          latest.version !== state.version
+            ? 'The workspace changed in another window. Your action was cancelled. Review the latest records before trying again.'
+            : 'The workspace is busy. Your action was cancelled. Review the records and try again in a moment.',
+        )
+        return false
       }
       const response = await res.json()
       if (!res.ok) throw Error(response.error || 'Could not save changes.')
+      setConflict('')
       setState(response)
       tick(Date.now())
       setToast(message || 'Changes saved')
@@ -550,7 +580,16 @@ export default function App() {
   }
   return (
     <Context.Provider value={value}>
-      <Shell route={route} visit={visit} />
+      <Shell key={revision} route={route} visit={visit} />
+      {conflict && (
+        <div className="acToast acConflict" role="alert">
+          <Info size={20} />
+          <span>{conflict}</span>
+          <button aria-label="Dismiss update notice" onClick={() => setConflict('')}>
+            <X size={18} />
+          </button>
+        </div>
+      )}
       {toast && (
         <div className="acToast" role="status">
           {toast}

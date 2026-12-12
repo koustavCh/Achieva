@@ -6,11 +6,14 @@ Achieva is an owner-only academic workspace. Start on **Instructor overview**. T
 
 The first visit creates four courses and twelve fictional students with sample grades and assignments. The hosted workspace saves changes in Sites D1, including deletions, across sessions. Reloading does not restore the sample records.
 
-- In **Students**, add, edit or remove enrollments. Removing a student also removes that student's associated grades, plans and alerts.
+- On **Overview**, the upcoming count and **View all** open the same list of future deadlines for the selected courses. Students see only their open tasks. Risk estimates include overdue work and count each eligible student separately.
+- In **Students**, add, edit or remove enrollments. New enrollments include tasks due from the time of enrollment. Select **Include past tasks** to include the course history. Existing enrollments retain their original history. Removing a student also removes that student's associated grades, plans and alerts.
 - In **Gradebook**, use **Tasks** for assessment names, deadlines and maximum points. Record, edit or delete scores in **Grades**. The header checkbox selects all matching records across pages. Review filters and the confirmation before bulk deletion.
 - **Risk signals** estimates the probability of scoring below 70% per student and task. Select **Details** to see the contributing factors. A score of 60% or higher on the probability scale triggers a high-risk flag. The illustrative logistic regression was fitted to synthetic outcomes. It needs validation against authorized real outcomes before use with students. See the [model and reproducible fit](artifacts/achieva-student/src/academic/risk-model.md).
-- In **Student**, create sessions in **Study planner**, link an optional task and choose a reminder. Use **Alerts** for standalone reminders and risk check-ins. Times display in the browser's time zone. In-app alerts become visible when the workspace is open or reopened.
+- In **Student**, create sessions in **Study planner**, link an optional task and choose a reminder. Use **Alerts** for standalone reminders and risk check-ins. Completing a session from Overview or the planner clears its linked alert. Reopening it restores the reminder. Times display in the browser's time zone. In-app alerts become visible when the workspace is open or reopened.
 - **Advisor** provides a read-only view of the roster, courses, schedule and risk estimates.
+
+If another window saves first, Achieva cancels the stale action, closes the dialog and refreshes the records. Review the changes before trying again. **Clear filters** in Gradebook also resets the course selection.
 
 ## Email delivery
 

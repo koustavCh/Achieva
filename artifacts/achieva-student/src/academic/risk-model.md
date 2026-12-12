@@ -4,12 +4,14 @@ The displayed percentage estimates the chance that a student scores **below 70% 
 
 ## What enters a prediction
 
-For student $i$ and task $t$, let $H$ contain that student's graded tasks in the same course whose deadlines occur strictly before $t$ and no later than the calculation time. This excludes the target grade, simultaneous tasks, future grades, and work from other students. A missing grade is omitted. A recorded zero counts.
+Each student's schedule includes tasks due at or after their enrollment time in each course. A course without a recorded enrollment time keeps its full history. Work due before enrollment receives no risk estimate and contributes neither grades nor competing deadlines to other estimates.
+
+For student $i$ and assigned task $t$, let $H$ contain that student's graded, assigned tasks in the same course whose deadlines occur strictly before $t$ and no later than the calculation time. This excludes the target grade, simultaneous tasks, future grades, and work from other students. A missing grade is omitted. A recorded zero counts.
 
 - Convert each grade to $s_j = 100 \times \text{points}_j / \text{maximum}_j$ and bound it to 0–100. Each task has equal weight.
 - For $n = |H|$, use the smoothed average $m=(\sum_{j\in H}s_j+40)/(n+0.5)$. This adds half an observation at 80%. With no history, the model uses 80% and displays that assumption.
 - Define $d$ as the mean before the last graded deadline minus the mean at that deadline. Clip it to ±15 percentage points. With fewer than two distinct graded deadlines, set $d=0$.
-- Count other deadlines within 72 hours on either side of the task across the student's enrolled courses. Cap this count $c$ at three. This feature describes scheduled workload regardless of completion status.
+- Count other assigned deadlines within 72 hours on either side of the task across the student's enrolled courses. Cap this count $c$ at three. This feature describes scheduled workload regardless of completion status.
 - Use the task kind. The reference category is Other.
 
 The implementation reconstructs historical estimates from today's record. Grade entry times and earlier schedule revisions are unavailable. Correcting an old grade or changing deadlines can therefore change a historical estimate. For a longitudinal evaluation, retain timestamped snapshots and the time each grade first became available.
@@ -35,6 +37,6 @@ For consistency across the dashboard and notification rules, round $100p$ to the
 
 ## Verification and future validation
 
-Run `node --test risk.test.mjs` from this directory with Node 24. The tests reproduce the fit, verify chronology and input isolation, and exercise score changes, multiple task kinds, ties and missing history.
+Run `node --test risk.test.mjs` from this directory with Node 24. The tests reproduce the fit, verify chronology, per-course enrollment boundaries and input isolation, and exercise score changes, multiple task kinds, ties and missing history.
 
 Before relying on live alerts, define the event for each course, obtain appropriate authorization for historical data, use only information available at prediction time, and validate on later terms. Assess calibration, Brier score, discrimination, and false alert and missed alert rates. Select notification thresholds using those results and the capacity for human follow-up.

@@ -1,4 +1,4 @@
-import { kinds, type Data } from '../src/academic/types'
+import { isAssigned, kinds, type Data } from '../src/academic/types'
 
 export class Problem extends Error {
   status: number
@@ -109,6 +109,18 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
         s.courseIds.every((c) => courseById.has(c)),
       'Invalid course enrollment.',
     )
+    if (s.enrolledAt !== undefined) {
+      check(object(s.enrolledAt), 'Invalid enrollment dates.')
+      for (const [courseId, start] of Object.entries(s.enrolledAt)) {
+        check(s.courseIds.includes(courseId), 'Remove enrollment dates for unselected courses.')
+        // Use an absolute instant so the browser and Worker agree across time zones.
+        check(
+          date(start) &&
+            /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(start),
+          'Specify a valid enrollment timestamp with its time zone.',
+        )
+      }
+    }
     check(
       typeof s.emailOptIn === 'boolean' && [undefined, true, false].includes(s.demo),
       'Invalid email preference.',
@@ -136,7 +148,11 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
   }
   function enrollmentTask(studentId: string, taskId: string) {
     const task = taskById.get(taskId)
-    check(task && enrolled(studentId, task.courseId), 'This task does not belong to an enrolled course.')
+    const student = studentById.get(studentId)
+    check(
+      task && student && isAssigned(student, task),
+      'This task falls outside the student’s enrollment.',
+    )
     return task
   }
   const seen = new Set<string>()

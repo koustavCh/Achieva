@@ -21,13 +21,23 @@ import {
   Search,
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { score, dateLabel, type Risk, type Data, type Task, type Student } from './types'
+import { setPlanDone } from './plan-actions'
+import { percentShares, upcomingTasks } from './overview-data'
+import {
+  averageGrade,
+  meanGrade,
+  isAssigned,
+  rawScore,
+  dateLabel,
+  type Risk,
+  type Data,
+  type Task,
+  type Student,
+} from './types'
 import { MODEL_INFO } from './risk'
 import { useWorkspace, Modal } from './workspace'
 
 const day = 86400000
-const pct = (arr: number[]) =>
-  arr.length ? (arr.reduce((s, n) => s + n, 0) / arr.length).toFixed(1) + '%' : '—'
 const stamp = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const tones = ['#e5eaff', '#fce6d7', '#cef2ea', '#f3e2ff', '#ffdfeb']
 const colors = { Low: '#25b79f', Moderate: '#ffba45', High: '#f16b73' }
@@ -45,12 +55,12 @@ function useOverview() {
     const tasks = data.tasks.filter(
       (t) =>
         (courseId === 'all' || courseId === t.courseId) &&
-        (!personal || student?.courseIds.includes(t.courseId)),
+        (!personal || (!!student && isAssigned(student, t))),
     )
     const byId = new Map(tasks.map((t) => [t.id, t]))
     const grades = data.grades
       .filter((g) => people.has(g.studentId) && byId.has(g.taskId))
-      .map((g) => ({ ...g, task: byId.get(g.taskId)!, pct: score(g, byId.get(g.taskId)!) }))
+      .map((g) => ({ ...g, task: byId.get(g.taskId)!, pct: rawScore(g, byId.get(g.taskId)!) }))
     const recorded = new Set(grades.map((g) => g.studentId + '|' + g.taskId))
     const open = risks
       .filter(
@@ -65,11 +75,11 @@ function useOverview() {
     open.forEach((r) => {
       if (!priority.has(r.studentId)) priority.set(r.studentId, r)
     })
-    const upcoming = tasks
-      .filter(
-        (t) => Date.parse(t.due) >= Date.now() && (!personal || open.some((r) => r.taskId === t.id)),
-      )
-      .sort((a, b) => a.due.localeCompare(b.due))
+    const upcoming = upcomingTasks(
+      tasks,
+      Date.now(),
+      personal ? new Set(open.map((r) => r.taskId)) : undefined,
+    )
     const high = [...priority.values()].filter((r) => r.level === 'High')
     return { list, tasks, grades, open, priority, upcoming, high, byId }
   }, [data, student, view, courseId, risks])
@@ -158,11 +168,11 @@ function Metric({
   value: string
   detail: string
   tone: string
-  to: string
+  to: string | (() => void)
 }) {
   const { navigate } = useWorkspace()
   return (
-    <button className={'acMetric ' + tone} onClick={() => navigate(to)}>
+    <button className={'acMetric ' + tone} onClick={typeof to === 'function' ? to : () => navigate(to)}>
       <span className="acMetricLabel">{label}</span>
       <span className="acMetricIcon">
         <Icon strokeWidth={1.9} size={21} />
@@ -187,7 +197,7 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
       )
       const mean = (kind: string) => {
         const marks = current.filter((g) => g.task.kind === kind)
-        return marks.length ? +(marks.reduce((s, g) => s + g.pct, 0) / marks.length).toFixed(1) : null
+        return meanGrade(marks.map((g) => g.pct))
       }
       return { name: stamp(last), Quizzes: mean('Quiz'), Assignments: mean('Assignment') }
     })
@@ -289,6 +299,7 @@ function RiskChart({ open }: { open: Risk[] }) {
   const [info, setInfo] = useState(false),
     [focus, setFocus] = useState('')
   const parts = levels.map((level) => ({ level, count: open.filter((r) => r.level === level).length }))
+  const shares = percentShares(parts.map((p) => p.count))
   let offset = 0
   return (
     <section className="panel riskPanel">
@@ -327,20 +338,18 @@ function RiskChart({ open }: { open: Risk[] }) {
                   onMouseLeave={() => setFocus('')}
                   onClick={() => navigate('/risk?level=' + level)}
                 >
-                  <title>
-                    {level} · {count}
-                  </title>
+                  <title>{level + ' · ' + count}</title>
                 </circle>
               ) : null
             })}
           </svg>
           <div>
             <b>{focus ? parts.find((p) => p.level === focus)?.count : open.length}</b>
-            <span>{focus ? focus + ' risk' : 'Open tasks'}</span>
+            <span>{focus ? focus + ' risk' : 'Open estimates'}</span>
           </div>
         </div>
         <div className="riskLegend">
-          {parts.map(({ level, count }) => (
+          {parts.map(({ level, count }, i) => (
             <button
               key={level}
               onClick={() => navigate('/risk?level=' + level)}
@@ -350,7 +359,7 @@ function RiskChart({ open }: { open: Risk[] }) {
               <i style={{ background: colors[level] }} />
               {level}
               <b>{count}</b>
-              <span>{Math.round((100 * count) / (open.length || 1))}%</span>
+              <span>{shares[i]}%</span>
             </button>
           ))}
         </div>
@@ -366,8 +375,8 @@ function RiskChart({ open }: { open: Risk[] }) {
           <div className="acSettings">
             <p>{MODEL_INFO}</p>
             <p>
-              Each open task counts once per enrolled student. Completed and graded work drops out of
-              this chart.
+              Each estimate represents one student and one open task. An overdue task still counts until
+              it is completed or graded. The upcoming list counts each future task once.
             </p>
             <p>
               Low is under 30%, moderate is 30% to under 60%, and high is 60% or more. Use estimates as
@@ -408,48 +417,93 @@ function RiskTag({ r }: { r?: Risk }) {
     <>—</>
   )
 }
-function Upcoming({ tasks }: { tasks: Task[] }) {
+function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boolean }) {
   const { view, navigate, data } = useWorkspace()
-  const link =
-    view === 'instructor' ? '/gradebook?tasks=1' : view === 'student' ? '/planner' : '/schedule'
+  return tasks.map((t) => {
+    const due = new Date(t.due)
+    return (
+      <button
+        className="dueItem"
+        key={t.id}
+        onClick={() =>
+          navigate(
+            (view === 'instructor' ? '/gradebook?task=' : '/risk?task=') + encodeURIComponent(t.id),
+          )
+        }
+      >
+        <span className="dateBox">
+          <span>{due.toLocaleString('en-US', { month: 'short' })}</span>
+          {due.getDate()}
+        </span>
+        <span className="dueTitle">
+          <b>{t.title}</b>
+          <span>
+            {data.courses.find((c) => c.id === t.courseId)?.code} · {t.kind} ·{' '}
+            {expanded &&
+              due.toLocaleDateString('en-US', {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+              }) + ' · '}
+            {due.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+          </span>
+        </span>
+        <ChevronRight size={16} />
+      </button>
+    )
+  })
+}
+function Upcoming({ tasks, onOpen }: { tasks: Task[]; onOpen: () => void }) {
   return (
     <section className="panel upcomingPanel">
       <div className="acTitle">
         <h2>Upcoming tasks</h2>
-        <button className="textLink" onClick={() => navigate(link)}>
+        <button className="textLink" onClick={onOpen}>
           View all
         </button>
       </div>
       {!tasks.length ? (
         <div className="blank">No upcoming tasks.</div>
       ) : (
-        tasks.slice(0, 4).map((t) => {
-          const due = new Date(t.due)
-          return (
-            <button
-              className="dueItem"
-              key={t.id}
-              onClick={() =>
-                navigate(view === 'instructor' ? '/gradebook?task=' + t.id : '/risk?task=' + t.id)
-              }
-            >
-              <span className="dateBox">
-                <span>{due.toLocaleString('en-US', { month: 'short' })}</span>
-                {due.getDate()}
-              </span>
-              <span className="dueTitle">
-                <b>{t.title}</b>
-                <span>
-                  {data.courses.find((c) => c.id === t.courseId)?.code} · {t.kind} ·{' '}
-                  {due.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
-                </span>
-              </span>
-              <ChevronRight size={16} />
-            </button>
-          )
-        })
+        <TaskRows tasks={tasks.slice(0, 4)} />
       )}
     </section>
+  )
+}
+function UpcomingList({
+  tasks,
+  thisWeek,
+  onClose,
+}: {
+  tasks: Task[]
+  thisWeek: number
+  onClose: () => void
+}) {
+  const { data, courseId } = useWorkspace()
+  const course = data.courses.find((c) => c.id === courseId)
+  return (
+    <Modal title="Upcoming tasks" onClose={onClose}>
+      <div className="allDeadlines">
+        <p>
+          {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'} ·{' '}
+          {course ? course.code + ' · ' + course.name : 'All courses'}
+        </p>
+        {!tasks.length && <div className="blank">No upcoming tasks.</div>}
+        {thisWeek > 0 && (
+          <section>
+            <h3>Next 7 days</h3>
+            <TaskRows tasks={tasks.slice(0, thisWeek)} expanded />
+          </section>
+        )}
+        {tasks.length > thisWeek && (
+          <section>
+            <h3>Later</h3>
+            <TaskRows tasks={tasks.slice(thisWeek)} expanded />
+          </section>
+        )}
+      </div>
+    </Modal>
   )
 }
 export function Overview() {
@@ -466,6 +520,9 @@ export function Overview() {
       (p) => p.studentId === student?.id && (courseId === 'all' || p.courseId === courseId) && !p.done,
     )
     .sort((a, b) => a.start.localeCompare(b.start))
+  const [showUpcoming, setUpcoming] = useState(false)
+  const openUpcoming = () => setUpcoming(true)
+  const highCount = open.filter((r) => r.level === 'High').length
   const thisWeek = upcoming.filter((t) => Date.parse(t.due) <= Date.now() + 7 * day).length
   return (
     <div className="overview">
@@ -515,16 +572,20 @@ export function Overview() {
         <Metric
           icon={ChartNoAxesCombined}
           label="Average grade"
-          value={pct(grades.map((g) => g.pct))}
-          detail={grades.length + ' recorded grades'}
+          value={averageGrade(grades.map((g) => g.pct))}
+          detail={grades.length + (grades.length === 1 ? ' recorded grade' : ' recorded grades')}
           to={teach ? '/gradebook' : '/courses'}
           tone="mint"
         />
         <Metric
           icon={TriangleAlert}
           label={personal ? 'High-risk tasks' : 'Students at risk'}
-          value={String(personal ? open.filter((r) => r.level === 'High').length : high.length)}
-          detail={personal ? 'Of ' + open.length + ' open tasks' : 'At least one high-risk task'}
+          value={String(personal ? highCount : high.length)}
+          detail={
+            personal
+              ? 'Of ' + open.length + (open.length === 1 ? ' open task' : ' open tasks')
+              : highCount + (highCount === 1 ? ' high-risk estimate' : ' high-risk estimates')
+          }
           to="/risk?level=High"
           tone="peach"
         />
@@ -533,7 +594,7 @@ export function Overview() {
           label={personal ? 'Study plans' : 'Upcoming tasks'}
           value={String(personal ? plans.length : upcoming.length)}
           detail={personal ? 'Planned sessions' : thisWeek + ' due in the next 7 days'}
-          to={personal ? '/planner' : teach ? '/gradebook?tasks=1' : '/schedule'}
+          to={personal ? '/planner' : openUpcoming}
           tone="mauve"
         />
       </div>
@@ -557,9 +618,7 @@ export function Overview() {
                     disabled={busy}
                     checked={false}
                     onChange={() =>
-                      void save((d) => {
-                        d.plans.find((x) => x.id === p.id)!.done = true
-                      }, 'Study session completed')
+                      void save((d) => setPlanDone(d, p.id, true), 'Study session completed')
                     }
                   />
                   <div>
@@ -611,7 +670,7 @@ export function Overview() {
                           </td>
                           <td>{data.courses.find((c) => c.id === t.courseId)?.code}</td>
                           <td>
-                            {pct(
+                            {averageGrade(
                               grades
                                 .filter((g) => g.studentId === s.id && g.task.courseId === t.courseId)
                                 .map((g) => g.pct),
@@ -631,7 +690,10 @@ export function Overview() {
             )}
           </section>
         )}
-        <Upcoming tasks={upcoming} />
+        <Upcoming tasks={upcoming} onOpen={openUpcoming} />
+        {showUpcoming && (
+          <UpcomingList tasks={upcoming} thisWeek={thisWeek} onClose={() => setUpcoming(false)} />
+        )}
       </div>
     </div>
   )
@@ -659,7 +721,9 @@ export function AdvisorRoster() {
             placeholder="Search students"
             aria-label="Search students"
           />
-          <span>{shown.length} students</span>
+          <span>
+            {shown.length} {shown.length === 1 ? 'student' : 'students'}
+          </span>
         </div>
         <div className="tableWrap">
           <table>
@@ -692,7 +756,7 @@ export function AdvisorRoster() {
                   </td>
                   {['Quiz', 'Assignment', 'Exam', ''].map((k) => (
                     <td key={k}>
-                      {pct(
+                      {averageGrade(
                         grades
                           .filter((g) => g.studentId === s.id && (!k || g.task.kind === k))
                           .map((g) => g.pct),

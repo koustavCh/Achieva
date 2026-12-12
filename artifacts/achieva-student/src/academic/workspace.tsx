@@ -25,6 +25,8 @@ export function Modal({
     const current = dialog.current!,
       overflow = document.body.style.overflow
     current.showModal()
+    // The initial field only becomes focusable once the native dialog is open.
+    current.querySelector<HTMLElement>('[data-initial-focus]')?.focus({ preventScroll: true })
     document.body.style.overflow = 'hidden'
     return () => {
       current.close()

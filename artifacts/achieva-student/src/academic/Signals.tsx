@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { MODEL_INFO } from './risk'
-import { dateLabel, score, kinds, type Risk, type Mail } from './types'
+import { dateLabel, isAssigned, score, kinds, type Risk, type Mail } from './types'
 import { Modal, useWorkspace } from './workspace'
 import './signals.css'
 
@@ -131,8 +131,10 @@ export function Signals() {
     })
   }, [data, risks, isStudent, student?.id])
   const chosen = rows.find((r) => r.id === selected)
-  const studentFilter = rows.find((r) => r.who.id === studentId)?.who
-  const taskFilter = rows.find((r) => r.task.id === taskId)?.task
+  const studentFilter = data.students.find((s) => !isStudent && s.id === studentId)
+  const taskFilter = data.tasks.find(
+    (t) => t.id === taskId && (!isStudent || (student && isAssigned(student, t))),
+  )
   const filtered = rows.filter(
     (row) =>
       (!course || row.subject.id === course.id) &&

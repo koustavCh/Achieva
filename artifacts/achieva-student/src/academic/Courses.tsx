@@ -18,7 +18,16 @@ import {
 } from 'lucide-react'
 import { advisorEvents } from '../advisor-data'
 import { useWorkspace, Modal } from './workspace'
-import { dateLabel, type Course, type Data, type Plan, type Student } from './types'
+import {
+  averageGrade,
+  dateLabel,
+  isAssigned,
+  rawScore,
+  type Course,
+  type Data,
+  type Plan,
+  type Student,
+} from './types'
 import './courses.css'
 
 const dayKey = (d: Date) => format(d, 'yyyy-MM-dd')
@@ -31,8 +40,6 @@ const timeLabel = (hours: number) => {
     ? mins + 'm'
     : Math.floor(mins / 60) + 'h' + (mins % 60 ? ' ' + (mins % 60) + 'm' : '')
 }
-const average = (scores: number[]) =>
-  scores.length ? fmt(scores.reduce((a, b) => a + b, 0) / scores.length) + '%' : '—'
 const count = (num: number, word: string) => num + ' ' + word + (num === 1 ? '' : 's')
 const match = (term: string, ...fields: string[]) =>
   fields.join(' ').toLowerCase().includes(term.trim().toLowerCase())
@@ -43,23 +50,24 @@ const shortName = (name: string) =>
     .map((s, i) => (i ? s.slice(0, 1) + '.' : s))
     .join(' ')
 
-function courseSummary(data: Data, course: Course, studentId?: string) {
+function courseSummary(data: Data, course: Course, learner?: Student) {
+  const roster = data.students.filter((s) => s.courseIds.includes(course.id))
+  const students = new Map(roster.map((s) => [s.id, s]))
   const tasks = data.tasks
-    .filter((t) => t.courseId === course.id)
+    .filter((t) => t.courseId === course.id && (!learner || isAssigned(learner, t)))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
   const taskMap = new Map(tasks.map((t) => [t.id, t]))
-  const grades = data.grades
-    .filter((g) => taskMap.has(g.taskId) && (!studentId || g.studentId === studentId))
-    .map((g) => ({
-      ...g,
-      pct: (100 * g.points) / taskMap.get(g.taskId)!.maxPoints,
-    }))
-  const roster = data.students.filter((s) => s.courseIds.includes(course.id))
+  const grades = data.grades.flatMap((g) => {
+    if (learner && g.studentId !== learner.id) return []
+    const student = students.get(g.studentId)
+    const task = taskMap.get(g.taskId)
+    return student && task && isAssigned(student, task) ? [{ ...g, pct: rawScore(g, task) }] : []
+  })
   const done = new Set(
-    studentId ? [...(data.completed[studentId] ?? []), ...grades.map((g) => g.taskId)] : [],
+    learner ? [...(data.completed[learner.id] ?? []), ...grades.map((g) => g.taskId)] : [],
   )
   const active = tasks.filter((t) => !done.has(t.id))
-  return { tasks, grades, roster, done, active, avg: average(grades.map((g) => g.pct)) }
+  return { tasks, grades, roster, done, active, avg: averageGrade(grades.map((g) => g.pct)) }
 }
 function Find({
   text,
@@ -144,7 +152,7 @@ export function Courses() {
   const results = courses
     .filter((c) => match(query, c.name, c.code, c.instructor, c.room))
     .sort((a, b) => Number(pinned(b)) - Number(pinned(a)))
-    .map((c) => ({ course: c, ...courseSummary(data, c, learner ? student?.id : undefined) }))
+    .map((c) => ({ course: c, ...courseSummary(data, c, learner ? student : undefined) }))
     .filter(
       (s) =>
         status === 'all' ||
@@ -242,7 +250,7 @@ export function Courses() {
 
 function CoursePage({ course, learner }: { course: Course; learner?: Student }) {
   const { data, navigate, save, busy, view, setCourseId } = useWorkspace()
-  const { tasks, grades, roster, done, active, avg } = courseSummary(data, course, learner?.id)
+  const { tasks, grades, roster, done, active, avg } = courseSummary(data, course, learner)
   const key = learner?.id + ':favorite:' + course.id,
     pinned = data.preferences[key] === 'yes'
   const toggleDone = (id: string) => {
@@ -329,7 +337,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
         {history.length > 1 && (
           <div className="acResultHistory" role="group" aria-label="Recent graded assessments">
             {history.map(({ task, scores }) => {
-              const value = average(scores)
+              const value = averageGrade(scores)
               const label = task.title + ' · ' + dateLabel(task.due) + ' · ' + value
               return (
                 <div key={task.id} aria-label={label} title={label}>
@@ -395,9 +403,9 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                     )
                   ) : (
                     <div className="acEnd">
-                      <strong>{average(marks.map((g) => g.pct))}</strong>
+                      <strong>{averageGrade(marks.map((g) => g.pct))}</strong>
                       <span className="acSmall">
-                        {marks.length} of {roster.length} graded
+                        {marks.length} of {roster.filter((s) => isAssigned(s, t)).length} graded
                       </span>
                     </div>
                   )}
@@ -431,7 +439,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                       {s.year} · {count(marks.length, 'grade')}
                     </span>
                   </div>
-                  <strong>{average(marks.map((g) => g.pct))}</strong>
+                  <strong>{averageGrade(marks.map((g) => g.pct))}</strong>
                 </div>
               )
             })}
@@ -452,8 +460,12 @@ export function Workload() {
   const key = student.id + ':target',
     target = Number(data.preferences[key]) || 14
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
+  const assignedTasks = new Set(data.tasks.filter((t) => isAssigned(student, t)).map((t) => t.id))
   const lessons = data.plans.filter(
-    (p) => p.studentId === student.id && student.courseIds.includes(p.courseId),
+    (p) =>
+      p.studentId === student.id &&
+      student.courseIds.includes(p.courseId) &&
+      (!p.taskId || assignedTasks.has(p.taskId)),
   )
   const week = lessons.filter((p) => new Date(p.start) >= start && new Date(p.start) < end)
   const done = week.filter((p) => p.done)

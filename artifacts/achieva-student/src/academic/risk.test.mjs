@@ -18,7 +18,9 @@ function trainingCells() {
               if (center + a + b < 70) below++
             }
           }
-          const flags = ['Quiz', 'Assignment', 'Exam', 'Project', 'Lab'].map((t) => Number(t === kind))
+          const flags = ['Quiz', 'Assignment', 'Exam', 'Project', 'Lab'].map((t) =>
+            Number(t === kind),
+          )
           cells.push({ x: [1, (70 - mean) / 10, drop / 10, load, ...flags], y: below / 729 })
         }
       }
@@ -125,6 +127,52 @@ test('each enrolled task is scored once, including graded tasks and every suppor
   assert.deepEqual(calculateRisks(sample([]), now), [])
 })
 
+test('only assigned tasks can be scored, enter grade history or count as nearby deadlines', () => {
+  const cutoff = new Date(now).toISOString()
+  const newcomer = { ...student('s', ['A', 'B']), enrolledAt: { A: cutoff, B: cutoff } }
+  const prior = { ...task('old', 0), due: new Date(now - 1).toISOString() }
+  const second = task('oldB', -1, 'Lab', 'B')
+  const atEnrollment = task('start', 0)
+  const target = task('target', 1)
+  const other = task('other', 2, 'Lab', 'B')
+  // Even if an old grade survives a data import it must not affect the forecast.
+  const data = sample(
+    [prior, second, atEnrollment, target, other],
+    [mark('old', 0), mark('oldB', 0), mark('start', 83)],
+    [newcomer],
+  )
+  const expected = sample([atEnrollment, target, other], [mark('start', 83)], [newcomer])
+  assert.deepEqual(calculateRisks(data, now), calculateRisks(expected, now))
+  assert.deepEqual(
+    calculateRisks(data, now).map((r) => r.taskId),
+    ['start', 'target', 'other'],
+  )
+  assert.equal(riskFor(data).priorCount, 1)
+  assert.equal(riskFor(data, 'other').priorCount, 0)
+  assert.ok(riskFor(data).reasons.includes('2 other deadlines within three days'))
+})
+
+test('enrollment cutoffs apply independently to each course and student, including legacy records', () => {
+  const tasks = [
+    task('A-past', -1),
+    task('B-past', -1, 'Lab', 'B'),
+    task('A-future', 1),
+    task('B-future', 1, 'Exam', 'B'),
+  ]
+  const partial = { ...student('s', ['A', 'B']), enrolledAt: { A: new Date(now).toISOString() } }
+  const legacy = student('x', ['A', 'B'])
+  const data = sample(tasks, [mark('B-past', 60), mark('A-past', 80, 'x')], [partial, legacy])
+  const results = calculateRisks(data, now)
+  assert.deepEqual(
+    results.filter((r) => r.studentId === 's').map((r) => r.taskId),
+    ['B-past', 'A-future', 'B-future'],
+  )
+  assert.equal(riskFor(data, 'B-future').priorCount, 1)
+  assert.equal(riskFor(data, 'A-future').priorCount, 0)
+  assert.equal(results.filter((r) => r.studentId === 'x').length, 4)
+  assert.equal(results.find((r) => r.studentId === 'x' && r.taskId === 'A-future').priorCount, 1)
+})
+
 test('a forecast excludes grades on the target, its peers, later deadlines, other courses and other students', () => {
   const tasks = [
     task('prior', -20),
@@ -175,7 +223,10 @@ test('normalization, grade edits and risk levels agree', () => {
 })
 
 test('recent declines, task kind and competing deadlines each affect estimates', () => {
-  const data = sample([task('a', -12), task('b', -7), task('target', 2)], [mark('a', 65), mark('b', 85)])
+  const data = sample(
+    [task('a', -12), task('b', -7), task('target', 2)],
+    [mark('a', 65), mark('b', 85)],
+  )
   const rising = riskFor(data)
   data.grades = [mark('a', 85), mark('b', 65)]
   const falling = riskFor(data)

@@ -6,6 +6,8 @@ export type Student = {
   email: string
   year: string
   courseIds: string[]
+  // Courses without a recorded enrollment time retain their full task history.
+  enrolledAt?: Record<string, string>
   emailOptIn: boolean
   demo?: boolean
 }
@@ -110,4 +112,23 @@ export function dateLabel(iso: string) {
     minute: '2-digit',
   })
 }
-export const score = (g: Grade, t: Task) => Math.round((g.points / t.maxPoints) * 1000) / 10
+export function isAssigned(student: Student, task: Task): boolean {
+  if (!student.courseIds.includes(task.courseId)) return false
+  const start = student.enrolledAt?.[task.courseId]
+  return start === undefined || Date.parse(task.due) >= Date.parse(start)
+}
+
+// Aggregate exact percentages and round only for display.
+export const rawScore = (g: Grade, t: Task) => (g.points / t.maxPoints) * 100
+export const score = (g: Grade, t: Task) => Math.round(rawScore(g, t) * 10) / 10
+
+export function meanGrade(scores: readonly number[]) {
+  if (!scores.length) return null
+  const mean = scores.reduce((sum, value) => sum + value, 0) / scores.length
+  return Math.round(mean * 10) / 10
+}
+
+export function averageGrade(scores: readonly number[]) {
+  const value = meanGrade(scores)
+  return value === null ? '—' : value.toFixed(1) + '%'
+}
