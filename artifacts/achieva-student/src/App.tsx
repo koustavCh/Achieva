@@ -24,6 +24,7 @@ import {
   LogOut,
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
+import { searchKey, studentLabel } from './academic/student-identity'
 import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
 import {
   includesCourse,
@@ -169,42 +170,60 @@ function Shell({ route, visit }: { route: string; visit: number }) {
       {label}
     </a>
   ))
-  const options = personal ? [...data.students.map((s) => ({ name: s.name, id: s.id }))] : []
-  const found = (term: string) => term.toLowerCase().includes(search.trim().toLowerCase())
+  const options = personal
+    ? data.students.map((s) => ({ name: studentLabel(s, data.students), id: s.id }))
+    : []
+  const needle = searchKey(search)
+  const found = (term: string) => searchKey(term).includes(needle)
   const relevant = (id: string) => !personal || student?.courseIds.includes(id)
   function openSearchResult(url: string) {
     const params = new URL(url, location.href).searchParams
     const person = data.students.find((s) => s.id === params.get('student'))
-    const course = params.get('course') || data.tasks.find((t) => t.id === params.get('task'))?.courseId
-    if ((course && !includesCourse(w.scope, course)) || (person && !matchesStudent(w.scope, person))) {
+    const course =
+      params.get('course') || data.tasks.find((t) => t.id === params.get('task'))?.courseId
+    if (
+      (course && !includesCourse(w.scope, course)) ||
+      (person && !matchesStudent(w.scope, person))
+    ) {
       w.setCourseId('all')
       w.notify('Course filters cleared to show this search result.')
     }
     go(url)
   }
-  const results = [
-    ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
-    ...data.courses
-      .filter((c) => relevant(c.id))
-      .map((c) => ({ url: '/courses?course=' + c.id, label: c.code + ' · ' + c.name, Icon: BookOpen })),
-    ...(!personal
-      ? data.students.map((s) => ({
-          url: teach ? '/students?student=' + s.id : '/risk?student=' + s.id,
-          label: s.name,
-          Icon: UserRound,
-        }))
-      : []),
-    ...data.tasks
-      .filter((t) => !personal || (student && isAssigned(student, t)))
-      .sort((a, b) => b.due.localeCompare(a.due))
-      .map((t) => ({
-        url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
-        label: t.title + ' · ' + data.courses.find((c) => c.id === t.courseId)?.code,
-        Icon: ClipboardList,
-      })),
-  ]
-    .filter((r) => found(r.label))
-    .slice(0, 20)
+  const results =
+    dialog !== 'search'
+      ? []
+      : [
+          ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
+          ...data.courses
+            .filter((c) => relevant(c.id))
+            .map((c) => ({
+              url: '/courses?course=' + c.id,
+              label: c.code + ' · ' + c.name,
+              Icon: BookOpen,
+            })),
+          ...(!personal
+            ? data.students.map((s) => ({
+                url: teach ? '/students?student=' + s.id : '/risk?student=' + s.id,
+                label: studentLabel(s, data.students),
+                email: s.email,
+                Icon: UserRound,
+              }))
+            : []),
+          ...data.tasks
+            .filter((t) => !personal || (student && isAssigned(student, t)))
+            .sort((a, b) => b.due.localeCompare(a.due))
+            .map((t) => ({
+              url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
+              label: t.title + ' · ' + data.courses.find((c) => c.id === t.courseId)?.code,
+              Icon: ClipboardList,
+            })),
+        ]
+          .filter(
+            (r) =>
+              found(r.label) || ('email' in r && typeof r.email === 'string' && found(r.email)),
+          )
+          .slice(0, 20)
   return (
     <>
       <header className="acHeader">
@@ -247,7 +266,9 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             </button>
             <button
               className="iconBtn"
-              aria-label={personal ? 'Student alerts' : teach ? 'Risk email previews' : 'Risk signals'}
+              aria-label={
+                personal ? 'Student alerts' : teach ? 'Risk email previews' : 'Risk signals'
+              }
               onClick={() => go(personal ? '/alerts' : teach ? '/emails' : '/risk')}
             >
               <Bell size={20} />
@@ -316,8 +337,14 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             <select
               aria-label="View as student"
               value={student?.id || ''}
+              disabled={!options.length}
               onChange={(e) => switchView('student', e.target.value)}
             >
+              {!student && (
+                <option value="" disabled>
+                  {options.length ? 'Choose a student' : 'No students'}
+                </option>
+              )}
               {options.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -329,7 +356,11 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         )}
         <div key={view + (personal ? student?.id : '') + route + '#' + visit}>
           {personal && !student ? (
-            <div className="panel blank">Add a student to the roster in Instructor view first.</div>
+            <div className="panel blank" role="status">
+              {data.students.length
+                ? 'This student is no longer available. Choose a student above to continue.'
+                : 'Add a student to the roster in Instructor view first.'}
+            </div>
           ) : active === '/students' ? (
             teach ? (
               <Students />
@@ -402,14 +433,14 @@ function Shell({ route, visit }: { route: string; visit: number }) {
           <div className="acSettings">
             <h3>Private access</h3>
             <p>
-              This workspace belongs to {ownerName}. The instructor, advisor and student views all use
-              your signed-in account. They share the same records.
+              This workspace belongs to {ownerName}. The instructor, advisor and student views all
+              use your signed-in account. They share the same records.
             </p>
             <h3>Data and notifications</h3>
             <p>
-              {data.students.filter((s) => s.demo).length} sample students are marked for testing. Their
-              email alerts are always previews. The risk estimates use an illustrative model fitted to
-              synthetic data.
+              {data.students.filter((s) => s.demo).length} sample students are marked for testing.
+              Their email alerts are always previews. The risk estimates use an illustrative model
+              fitted to synthetic data.
             </p>
             {personal && student && (
               <label className="field">
@@ -471,7 +502,8 @@ export default function App() {
   const lock = useRef(false)
   const [clock, tick] = useState(Date.now)
   const risks = useMemo(() => (state ? calculateRisks(state.data, clock) : []), [state, clock])
-  const student = state?.data.students.find((s) => s.id === activeId) ?? state?.data.students[0]
+  // Once selected, a missing ID must never resolve to an unrelated student's records.
+  const student = state?.data.students.find((s) => s.id === activeId)
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
   const available = useMemo(
     () =>
@@ -486,7 +518,10 @@ export default function App() {
   )
   const courseId = scope.ids.length === 1 ? scope.ids[0] : 'all'
   function setScope(next: CourseScope) {
-    setFilters((prev) => ({ ...prev, [scopeKey]: normalizeScope(next, available, view === 'student') }))
+    setFilters((prev) => ({
+      ...prev,
+      [scopeKey]: normalizeScope(next, available, view === 'student'),
+    }))
   }
   function setCourseId(id: string) {
     setScope(id === 'all' ? unrestricted : { ids: [id], match: 'any' })
@@ -508,6 +543,12 @@ export default function App() {
             : 'The workspace could not be loaded. Please retry.',
         )
       const loaded: State = await res.json()
+      if (view === 'student' && !activeId && loaded.data.students.length) {
+        // Pin the default even for tabs opened before the selection was persisted.
+        const first = loaded.data.students[0].id
+        sessionStorage.setItem('ach-student', first)
+        setActive(first)
+      }
       setState(loaded)
       setError('')
       return loaded
@@ -518,7 +559,10 @@ export default function App() {
   }
   useEffect(() => {
     void load()
-    const pop = () => setRoute(current())
+    const pop = () => {
+      setRoute(current())
+      setVisit((v) => v + 1)
+    }
     window.addEventListener('popstate', pop)
     const timer = setInterval(() => tick(Date.now()), 60000)
     return () => {
@@ -538,7 +582,9 @@ export default function App() {
     window.scrollTo(0, 0)
   }
   function switchView(role: View, sid?: string) {
+    if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
+      setConflict('')
       sessionStorage.setItem('ach-student', sid)
       setActive(sid)
     }
@@ -567,14 +613,14 @@ export default function App() {
           setState(undefined)
           return false
         }
-        setCourseId('all')
         setRevision((v) => v + 1)
-        if (view === 'student' && student && !latest.data.students.some((s) => s.id === student.id)) {
-          sessionStorage.removeItem('ach-student')
-          setActive('')
-          switchView('instructor')
+        if (
+          view === 'student' &&
+          student &&
+          !latest.data.students.some((s) => s.id === student.id)
+        ) {
           setConflict(
-            'This student was removed in another window. Your action was cancelled and you are back in Instructor view.',
+            'This student was removed in another window. Your action was cancelled. Choose another student or exit Student view.',
           )
           return false
         }

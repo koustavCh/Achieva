@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { CourseFilter } from './CourseFilter'
+import { searchKey, studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
 import { setPlanDone } from './plan-actions'
 import { percentShares, upcomingTasks } from './overview-data'
@@ -369,16 +370,20 @@ function RiskChart({ open }: { open: Risk[] }) {
   )
 }
 function Identity({ s, index }: { s: Student; index: number }) {
+  const { data } = useWorkspace()
   return (
-    <span className="acPerson">
-      <span style={{ background: tones[index % tones.length] }}>
+    <span
+      className="acPerson"
+      style={{ maxWidth: '17rem', textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+    >
+      <span aria-hidden="true" style={{ background: tones[index % tones.length], flexShrink: 0 }}>
         {s.name
           .split(/\s+/)
           .slice(0, 2)
           .map((n) => n[0])
           .join('')}
       </span>
-      {s.name}
+      {studentLabel(s, data.students)}
     </span>
   )
 }
@@ -693,7 +698,8 @@ export function AdvisorRoster() {
   const { selected, list, grades, priority } = useOverview(),
     { navigate } = useWorkspace()
   const [search, change] = useState('')
-  const shown = list.filter((s) => (s.name + ' ' + s.email).toLowerCase().includes(search.toLowerCase()))
+  const needle = searchKey(search)
+  const shown = list.filter((s) => searchKey(s.name + ' ' + s.email).includes(needle))
   return (
     <>
       <div className="pageHead">

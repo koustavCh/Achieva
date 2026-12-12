@@ -15,6 +15,8 @@ const hooks = registerHooks({
   },
 })
 const { handleApi } = await import('./api.ts')
+const { validate } = await import('./validation.ts')
+const { deliver, reconcile } = await import('./mail.ts')
 const { isAssigned, rawScore } = await import('../src/academic/types.ts')
 const { calculateRisks } = await import('../src/academic/risk.ts')
 hooks.deregister()
@@ -42,7 +44,9 @@ function harness(t, live = false) {
         }
       },
     },
-    ...(live ? { RESEND_API_KEY: 'test-fixture', ALERT_FROM: 'Achieva <no-reply@example.com>' } : {}),
+    ...(live
+      ? { RESEND_API_KEY: 'test-fixture', ALERT_FROM: 'Achieva <no-reply@example.com>' }
+      : {}),
   }
   let success = true
   const provider = []
@@ -257,6 +261,127 @@ test('failed delivery can retry under the same provider key without sending on r
   assert.equal(provider[0].body, provider[1].body)
 })
 
+for (const last of ['consent', 'delivery']) {
+  test(
+    'enabling ' + last + ' leaves the overdue backlog in preview and sends only future reminders',
+    async (t) => {
+      const { call, put, provider } = harness(t, true)
+      let now = Date.parse('2030-01-01T10:00:00Z')
+      t.mock.method(Date, 'now', () => now)
+      const data = fixture()
+      // More old tasks than the send limit, including one exactly at the cutoff.
+      for (let i = 0; i < 10; i++) {
+        data.tasks.push({
+          ...data.tasks[1],
+          id: 'overdue-' + i,
+          due: new Date(now - i * 3600000).toISOString(),
+        })
+      }
+      data.emailEnabled = last === 'consent'
+      data.students[0].emailOptIn = last === 'delivery'
+      let state = await put({ ...(await call()), data })
+      assert.equal(state.mail.length, 11)
+      assert.equal(provider.length, 0)
+      now += 1000
+      state.data.students[0].emailOptIn = true
+      state.data.emailEnabled = true
+      state = await put(state)
+      assert.equal(provider.length, 1)
+      assert.match(JSON.parse(provider[0].body).text, /2050/)
+      assert.equal(state.mail.find((m) => m.taskId === 'new').status, 'sent')
+      const overdue = state.mail.filter((m) => m.taskId.startsWith('overdue-'))
+      assert.equal(overdue.length, 10)
+      for (const m of overdue) {
+        assert.equal(m.status, 'preview')
+        assert.equal(m.retryBlocked, true)
+        assert.match(m.error, /deadline has passed/)
+      }
+      assert.deepEqual(await call(), state)
+      assert.equal((await put(state)).mail.length, 11)
+      assert.equal(provider.length, 1)
+    },
+  )
+}
+
+test('rescheduled unsent preview becomes eligible again with the new deadline, preserving sent history', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let now = Date.parse('2030-01-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.emailEnabled = true
+  data.tasks[1].due = '2030-01-01T05:00:00-05:00'
+  let state = await put({ ...(await call()), data })
+  assert.equal(state.mail[0].status, 'preview')
+  assert.equal(state.mail[0].retryBlocked, true)
+  assert.equal(provider.length, 0)
+  state.data.tasks[1].due = '2030-01-01T10:05:00Z'
+  state = await put(state)
+  assert.equal(state.mail[0].status, 'sent')
+  assert.equal(state.mail[0].retryBlocked, undefined)
+  assert.equal(state.mail[0].error, undefined)
+  assert.match(JSON.parse(provider[0].body).text, /10:05:00 UTC/)
+  now += 600000
+  assert.deepEqual((await put(state)).mail, state.mail)
+  assert.equal(provider.length, 1)
+})
+
+test('a failed attempt cannot be retried at the deadline or replayed with a stale deadline', async (t) => {
+  const { call, put, retry, provider, fail, succeed } = harness(t, true)
+  let now = Date.parse('2030-01-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const data = fixture()
+  data.emailEnabled = true
+  data.students[0].emailOptIn = true
+  data.tasks[1].due = new Date(now + 60000).toISOString()
+  fail()
+  let state = await put({ ...(await call()), data })
+  assert.equal(state.mail[0].status, 'failed')
+  succeed()
+  now += 60000
+  assert.match((await retry(state, 422)).error, /deadline has passed/)
+  state = await call()
+  assert.equal(state.mail[0].retryBlocked, true)
+  assert.equal(state.mail[0].status, 'failed')
+  assert.match(state.mail[0].error, /deadline has passed/)
+  state.data.tasks[1].due = new Date(now + 3600000).toISOString()
+  state = await put(state)
+  assert.equal(state.mail[0].retryBlocked, true)
+  assert.match((await retry(state, 422)).error, /task changed/)
+  assert.deepEqual(await call(), state)
+  assert.equal(provider.length, 1)
+})
+
+test('a database claim crossing the deadline stops both new deliveries and retries before the provider', async (t) => {
+  const { env, provider } = harness(t, true)
+  const due = Date.parse('2030-01-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => due)
+  const data = fixture()
+  data.emailEnabled = true
+  data.students[0].emailOptIn = true
+  data.tasks[1].due = new Date(due).toISOString()
+  const [preview] = reconcile(data, [], false, undefined, due - 1000)
+  for (const status of ['preview', 'failed']) {
+    const retry = status === 'failed' ? preview.id : undefined
+    const [entry] = reconcile(data, [{ ...preview, status }], true, retry, due - 1)
+    assert.equal(entry.status, 'queued')
+    await deliver(entry, env)
+    assert.equal(entry.status, status)
+    assert.equal(entry.retryBlocked, true)
+    assert.match(entry.error, /deadline has passed/)
+    for (const key of ['reservedAt', 'sendBefore', 'retrying']) assert.ok(!(key in entry))
+  }
+  assert.equal(provider.length, 0)
+})
+
+test('legacy malformed addresses cannot queue live messages', () => {
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.students[0].email = 'malformed'
+  data.emailEnabled = true
+  assert.equal(reconcile(data, [], true)[0].status, 'preview')
+})
+
 test('competing saves send once and sender removal does not block unrelated changes', async (t) => {
   const { call, put, provider, env } = harness(t, true)
   const state = await call()
@@ -412,4 +537,38 @@ test('re-enrolling a learner suppresses prior deadlines in risk and email, while
   )
   assert.equal(provider.length, 1)
   assert.deepEqual(await call(), state)
+})
+
+test('email checks protect consent and reject malformed student addresses', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let state = await call()
+  const data = fixture()
+  data.students[0].email = 'student..one@fixture.school'
+  await put({ ...state, data }, 422)
+  data.students[0].email = 'Student+1@fixture.school'
+  data.students[0].emailOptIn = true
+  state = await put({ ...state, data })
+  state.data.students[0].email = 'student+1@fixture.school'
+  state = await put(state)
+  assert.equal(state.data.students[0].emailOptIn, true)
+  state.data.students[0].email = 'student+2@fixture.school'
+  await put(state, 422)
+  state.data.students[0].emailOptIn = false
+  state = await put(state)
+  assert.equal(state.data.students[0].emailOptIn, false)
+  assert.equal(provider.length, 0)
+})
+
+test('earlier malformed addresses allow unrelated saves but cannot enable delivery', () => {
+  const before = fixture()
+  before.students[0].email = 'old..record@fixture.school'
+  const after = structuredClone(before)
+  after.grades[0].points = 3
+  assert.doesNotThrow(() => validate(after, before))
+  after.students[0].emailOptIn = true
+  assert.throws(() => validate(after, before), /valid student email/)
+  before.students[0].emailOptIn = true
+  after.emailEnabled = true
+  assert.doesNotThrow(() => validate(after, before))
+  assert.ok(reconcile(after, [], true).every((entry) => entry.status === 'preview'))
 })

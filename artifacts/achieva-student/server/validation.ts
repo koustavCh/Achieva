@@ -1,3 +1,4 @@
+import { validEmail } from '../src/academic/student-email'
 import { isAssigned, kinds, type Data } from '../src/academic/types'
 
 export class Problem extends Error {
@@ -30,9 +31,7 @@ function identifier(id: unknown): id is string {
   return typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(id) && !(id in Object.prototype)
 }
 
-export function validEmail(email: unknown): email is string {
-  return text(email, 254) && /^[^\s@,;<>"]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$/.test(email)
-}
+export { validEmail }
 
 function date(value: unknown) {
   if (
@@ -61,7 +60,8 @@ function distinct<T extends { id: string }>(rows: T[], label: string) {
 export function validate(value: unknown, previous?: Data): asserts value is Data {
   check(object(value), 'Invalid workspace.')
   const data = value as unknown as Data
-  const { students, courses, tasks, grades, plans, reminders, completed, dismissed, preferences } = data
+  const { students, courses, tasks, grades, plans, reminders, completed, dismissed, preferences } =
+    data
   for (const records of [students, courses, tasks, grades, plans, reminders, dismissed]) {
     check(Array.isArray(records), 'Invalid workspace records.')
   }
@@ -98,7 +98,11 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
   const emails = new Set<string>()
   for (const s of students) {
     check(text(s.name, 100) && text(s.year, 50), 'Enter a name and year.')
-    check(validEmail(s.email), 'Enter a valid student email address.')
+    const old = oldStudents.get(s.id)
+    // Don't strand a whole saved workspace because an older version accepted
+    // a malformed address. It can't be used for new consent or delivery.
+    const unchangedLegacy = old && old.email === s.email && (!s.emailOptIn || old.emailOptIn)
+    check(validEmail(s.email) || unchangedLegacy, 'Enter a valid student email address.')
     const email = s.email.toLowerCase()
     check(!emails.has(email), 'That email is already in the roster.')
     emails.add(email)
@@ -125,7 +129,6 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
       typeof s.emailOptIn === 'boolean' && [undefined, true, false].includes(s.demo),
       'Invalid email preference.',
     )
-    const old = oldStudents.get(s.id)
     check(!old?.demo || s.demo, 'Sample accounts must remain in preview mode.')
     check(!s.demo || !s.emailOptIn, 'Samples cannot receive live emails.')
     check(

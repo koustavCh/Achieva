@@ -21,6 +21,9 @@ export function Modal({
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const label = useId()
+  // A pending save may close its own dialog. Keep that editor mounted and
+  // read-only until it resolves so it cannot close a subsequent draft.
+  const busy = useContext(Context)?.busy ?? false
   useEffect(() => {
     const current = dialog.current!,
       overflow = document.body.style.overflow
@@ -36,27 +39,44 @@ export function Modal({
   return createPortal(
     <dialog
       aria-labelledby={label}
+      aria-busy={busy}
       ref={dialog}
       className={'acModal' + (wide ? ' wideModal' : '')}
       onCancel={(e) => {
         e.preventDefault()
-        onClose()
+        if (!busy) onClose()
       }}
       onClick={(e) => {
-        if (e.target === dialog.current) {
+        if (!busy && e.target === dialog.current) {
           const r = dialog.current.getBoundingClientRect()
-          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+          if (
+            e.clientX < r.left ||
+            e.clientX > r.right ||
+            e.clientY < r.top ||
+            e.clientY > r.bottom
+          )
             onClose()
         }
       }}
     >
       <div className="modalTop">
         <h2 id={label}>{title}</h2>
-        <button type="button" aria-label="Close" className="iconBtn" onClick={onClose}>
+        {busy && (
+          <span className="modalSaving" role="status">
+            Saving…
+          </span>
+        )}
+        <button
+          type="button"
+          aria-label="Close"
+          className="iconBtn"
+          disabled={busy}
+          onClick={onClose}
+        >
           <X size={19} />
         </button>
       </div>
-      <div className="modalInside">
+      <div className="modalInside" inert={busy}>
         {children}
         <div className="dialogError" role="alert" />
       </div>

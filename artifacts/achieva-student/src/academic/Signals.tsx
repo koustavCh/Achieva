@@ -1,3 +1,4 @@
+import { validEmail } from './student-email'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
@@ -19,8 +20,18 @@ import {
 } from 'lucide-react'
 import { MODEL_INFO } from './risk'
 import { CourseFilter } from './CourseFilter'
+import { searchKey, studentLabel } from './student-identity'
 import { focusedCourse, includesCourse, matchesStudent, matchesMessage } from './course-scope'
-import { dateLabel, isAssigned, score, kinds, type Risk, type Mail } from './types'
+import {
+  dateLabel,
+  isAssigned,
+  score,
+  kinds,
+  type Risk,
+  type Mail,
+  type Student,
+  type Task,
+} from './types'
 import { Modal, useWorkspace } from './workspace'
 import './signals.css'
 
@@ -107,8 +118,11 @@ function Summary({ total, shown, show }: { total: number; shown: number; show: (
 export function Signals() {
   const { view, student, data, scope, setCourseId, risks, navigate } = useWorkspace()
   const isStudent = view === 'student'
+  const personLabel = (s: Student) => (isStudent ? s.name : studentLabel(s, data.students))
   const params = new URLSearchParams(window.location.search)
-  const [level, setLevel] = useState<string>(() => levels.find((v) => v === params.get('level')) || '')
+  const [level, setLevel] = useState<string>(
+    () => levels.find((v) => v === params.get('level')) || '',
+  )
   const [studentId, setStudentId] = useState(() => (isStudent ? '' : params.get('student') || ''))
   const [taskId, setTaskId] = useState(() => params.get('task') || '')
   const [focusId, setFocusId] = useState(() => focusedCourse(scope, params.get('focusCourse')))
@@ -136,10 +150,21 @@ export function Signals() {
       if (!who || !task || !subject || !isAssigned(who, task)) return []
       const id = keyFor(risk),
         grade = grades.get(id)
-      const state = grade ? 'Graded' : data.completed[who.id]?.includes(task.id) ? 'Completed' : 'Open'
-      const search = [who.name, task.title, task.kind, subject.code, subject.name]
-        .join(' ')
-        .toLowerCase()
+      const state = grade
+        ? 'Graded'
+        : data.completed[who.id]?.includes(task.id)
+          ? 'Completed'
+          : 'Open'
+      const search = searchKey(
+        [
+          who.name,
+          isStudent ? '' : who.email,
+          task.title,
+          task.kind,
+          subject.code,
+          subject.name,
+        ].join(' '),
+      )
       return [{ id, risk, who, task, subject, state, grade, search }]
     })
   }, [data, risks, isStudent, student?.id])
@@ -148,6 +173,7 @@ export function Signals() {
   const taskFilter = data.tasks.find(
     (t) => t.id === taskId && (!isStudent || (student && isAssigned(student, t))),
   )
+  const needle = searchKey(query)
   const filtered = rows.filter(
     (row) =>
       includesCourse(scope, row.subject.id) &&
@@ -157,7 +183,7 @@ export function Signals() {
       (!taskFilter || row.task.id === taskFilter.id) &&
       (status === 'All' || status === row.state) &&
       (!kind || row.task.kind === kind) &&
-      row.search.includes(query.trim().toLowerCase()),
+      row.search.includes(needle),
   )
   const matching = filtered
     .filter((row) => !level || row.risk.level === level)
@@ -171,6 +197,7 @@ export function Signals() {
         a.who.name.localeCompare(b.who.name)
       )
     })
+  const shown = matching.slice(0, visible).map((r) => ({ ...r, label: personLabel(r.who) }))
   const reset = () => {
     setCourseId('all')
     setStatus('All')
@@ -215,7 +242,11 @@ export function Signals() {
               <option key={k}>{k}</option>
             ))}
           </select>
-          <select aria-label="Task status" value={status} onChange={(e) => setStatus(e.target.value)}>
+          <select
+            aria-label="Task status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+          >
             <option value="Open">Open tasks</option>
             <option value="Completed">Completed</option>
             <option value="Graded">Graded</option>
@@ -232,7 +263,7 @@ export function Signals() {
             )}
             {studentFilter && (
               <button onClick={() => setStudentId('')}>
-                {studentFilter.name}
+                {personLabel(studentFilter)}
                 <X size={14} aria-label="Remove student filter" />
               </button>
             )}
@@ -295,11 +326,11 @@ export function Signals() {
                 </tr>
               </thead>
               <tbody>
-                {matching.slice(0, visible).map((r) => (
+                {shown.map((r) => (
                   <tr key={r.id} onClick={() => setSelected(r.id)}>
                     {!isStudent && (
                       <td className="sgStudent">
-                        <strong>{r.who.name}</strong>
+                        <strong>{r.label}</strong>
                       </td>
                     )}
                     <td className="sgTask">
@@ -320,7 +351,7 @@ export function Signals() {
                       <button
                         className="sgLink"
                         onClick={() => setSelected(r.id)}
-                        aria-label={'Details for ' + r.task.title + ', ' + r.who.name}
+                        aria-label={'Details for ' + r.task.title + ', ' + r.label}
                       >
                         Details
                       </button>
@@ -332,7 +363,9 @@ export function Signals() {
           </div>
         ) : (
           <Empty
-            message={rows.length ? 'No tasks match these filters.' : 'No enrolled tasks to assess yet.'}
+            message={
+              rows.length ? 'No tasks match these filters.' : 'No enrolled tasks to assess yet.'
+            }
             reset={rows.length && filterActive ? reset : undefined}
           />
         )}
@@ -340,8 +373,8 @@ export function Signals() {
         <aside className="sgNote">
           <Activity size={17} />
           <span>
-            Illustrative logistic regression trained on synthetic data. Use these estimates for study
-            planning only.
+            Illustrative logistic regression trained on synthetic data. Use these estimates for
+            study planning only.
             {status !== 'Open' && ' Past estimates are recalculated with the grades available now.'}
           </span>
         </aside>
@@ -359,9 +392,9 @@ export function Signals() {
               ))}
             </div>
             <p>
-              The model excludes the task’s own result. Early estimates rely more on general patterns
-              because fewer grades are available. Corrections to earlier grades can change estimates for
-              later tasks, including past ones.
+              The model excludes the task’s own result. Early estimates rely more on general
+              patterns because fewer grades are available. Corrections to earlier grades can change
+              estimates for later tasks, including past ones.
             </p>
             <p>
               Use these signals to decide where a study session or conversation could help. A high
@@ -374,7 +407,8 @@ export function Signals() {
         <Modal title={chosen.task.title} onClose={() => setSelected('')}>
           <div className="sgDetail">
             <p>
-              <strong>{chosen.who.name}</strong> · {chosen.subject.code} · {chosen.task.kind}
+              <strong>{personLabel(chosen.who)}</strong> · {chosen.subject.code} ·{' '}
+              {chosen.task.kind}
             </p>
             <p>
               {chosen.state} · Due {dateLabel(chosen.task.due)}
@@ -393,8 +427,8 @@ export function Signals() {
             </ul>
             <p className="sgFine">
               Based on {chosen.risk.priorCount} earlier course{' '}
-              {chosen.risk.priorCount === 1 ? 'grade' : 'grades'}. This model uses synthetic training
-              data and is for planning only.
+              {chosen.risk.priorCount === 1 ? 'grade' : 'grades'}. This model uses synthetic
+              training data and is for planning only.
             </p>
             <div className="actions">
               <button className="btn" onClick={() => setSelected('')}>
@@ -403,7 +437,9 @@ export function Signals() {
               {isStudent && chosen.state === 'Open' && (
                 <button
                   className="btn primary"
-                  onClick={() => navigate('/planner?new=1&task=' + encodeURIComponent(chosen.task.id))}
+                  onClick={() =>
+                    navigate('/planner?new=1&task=' + encodeURIComponent(chosen.task.id))
+                  }
                 >
                   <CalendarPlus size={17} /> Plan study time
                 </button>
@@ -431,13 +467,23 @@ export function Signals() {
   )
 }
 
-function EmailStatus({ status }: { status: Mail['status'] }) {
-  const Icon = { sent: CheckCheck, queued: Clock3, failed: TriangleAlert, preview: MailIcon }[status]
+function EmailStatus({ mail, task }: { mail: Mail; task?: Task }) {
+  const { status } = mail
+  const Icon = { sent: CheckCheck, queued: Clock3, failed: TriangleAlert, preview: MailIcon }[
+    status
+  ]
+  const overdue = task && Date.parse(task.due) <= Date.now()
+  const blocked = mail.retryBlocked || overdue
   return (
-    <span className={'sgTag sg' + status}>
-      <Icon size={14} />
-      {labels[status]}
-    </span>
+    <>
+      <span className={'sgTag sg' + status}>
+        <Icon size={14} aria-hidden />
+        {status === 'preview' && blocked ? 'Preview only' : labels[status]}
+      </span>
+      {blocked && (status === 'preview' || status === 'failed') && (
+        <small>{overdue ? 'Past due' : 'Delivery closed'}</small>
+      )}
+    </>
   )
 }
 
@@ -466,9 +512,9 @@ export function Emails() {
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
   const courses = new Map(data.courses.map((c) => [c.id, c]))
-  const opted = data.students.filter((s) => s.emailOptIn && !s.demo)
+  const opted = data.students.filter((s) => s.emailOptIn && !s.demo && validEmail(s.email))
   const enabled = data.emailEnabled && emailConfigured
-  const search = query.trim().toLowerCase()
+  const search = searchKey(query)
   const filtered = mail
     .flatMap((m) => {
       if (status && m.status !== status) return []
@@ -477,16 +523,21 @@ export function Emails() {
       if (!matchesMessage(scope, who, task)) return []
       const course = task && courses.get(task.courseId)
       const text = [m.to, m.subject, who?.name, task?.title, course?.code, course?.name].join(' ')
-      return text.toLowerCase().includes(search) ? [{ m, who, task, course }] : []
+      return searchKey(text).includes(search) ? [{ m, who, task, course }] : []
     })
     .sort((a, b) => Date.parse(b.m.createdAt) - Date.parse(a.m.createdAt))
   const chosen = mail.find((m) => m.id === selected)
+  const chosenTask = chosen && tasks.get(chosen.taskId)
+  const pastDue = chosenTask && Date.parse(chosenTask.due) <= Date.now()
   const expired =
     chosen?.status === 'failed' && Date.now() - Date.parse(chosen.createdAt) >= 23 * 3600000
   const canRetry =
     !expired &&
     chosen &&
     chosen.status === 'failed' &&
+    !chosen.retryBlocked &&
+    chosenTask &&
+    Date.parse(chosenTask.due) > Date.now() &&
     enabled &&
     opted.some((s) => s.id === chosen.studentId && s.email === chosen.to) &&
     !data.grades.some((g) => keyFor(g) === keyFor(chosen)) &&
@@ -513,7 +564,9 @@ export function Emails() {
         </button>
       </div>
       <section className="panel sgBanner">
-        <div className="sgMailIcon">{enabled ? <MailCheck size={23} /> : <MailIcon size={23} />}</div>
+        <div className="sgMailIcon">
+          {enabled ? <MailCheck size={23} /> : <MailIcon size={23} />}
+        </div>
         <div>
           <h2>{enabled ? 'Automatic email enabled' : 'Preview mode'}</h2>
           <p>
@@ -582,12 +635,14 @@ export function Emails() {
                     </td>
                     <td className="sgDue">{dateLabel(m.createdAt)}</td>
                     <td className="sgBadge">
-                      <EmailStatus status={m.status} />
+                      <EmailStatus mail={m} task={task} />
                     </td>
                     <td className="sgOpen">
                       <button
                         className="sgLink"
-                        aria-label={'View message for ' + m.to + ', ' + (task?.title || 'Archived task')}
+                        aria-label={
+                          'View message for ' + m.to + ', ' + (task?.title || 'Archived task')
+                        }
                         onClick={() => setSelected(m.id)}
                       >
                         View
@@ -619,32 +674,39 @@ export function Emails() {
         <Summary total={filtered.length} shown={visible} show={showMore} />
         <aside className="sgNote">
           <Info size={17} />
-          On each save, Achieva checks open tasks for estimates of 60% or higher. Each student can
-          receive one reminder per task. Accepted means the provider accepted the email for delivery.
+          On each save, Achieva checks open tasks with risk estimates of 60% or higher. Each student
+          can receive one reminder per task before its deadline. Accepted means the provider
+          accepted the email for delivery.
         </aside>
       </section>
       {config && !confirm && (
         <Modal title="Delivery settings" onClose={() => setConfig(false)}>
           <div className="sgDetail">
             <p>Delivery settings apply to all courses. Filters only change the message list.</p>
+            <p>
+              Only open tasks with a high risk estimate and a future deadline qualify for email.
+              Past-due reminders are available for review only.
+            </p>
             <h3>{emailConfigured ? 'Email provider configured' : 'Connect an email provider'}</h3>
             {!emailConfigured && (
               <p>
-                Set <code>RESEND_API_KEY</code> and <code>ALERT_FROM</code> in your private site’s server
-                environment. Use a verified sender address. Reload this page after configuration.
+                Set <code>RESEND_API_KEY</code> and <code>ALERT_FROM</code> in your private site’s
+                server environment. Use a verified sender address. Reload this page after
+                configuration.
               </p>
             )}
             <p>
               Enable email only for students who have agreed to receive reminders. Manage consent in
-              Students. Demo users and placeholder addresses remain in preview mode.
+              Students. Enabling delivery or adding consent can send eligible reminders immediately.
+              Demo users and placeholder addresses remain in preview mode.
             </p>
             <p>
               Each save can send up to eight reminders. Check failed messages individually within 23
               hours. Emails include the task type and deadline and omit grades and risk scores.
             </p>
             <p className="sgFine">
-              {opted.length} {opted.length === 1 ? 'student has' : 'students have'} opted in. The risk
-              model uses synthetic data.
+              {opted.length} {opted.length === 1 ? 'student has' : 'students have'} opted in. The
+              risk model uses synthetic data.
             </p>
             <div className="actions">
               <button className="btn" disabled={busy} onClick={() => setConfig(false)}>
@@ -670,7 +732,7 @@ export function Emails() {
       {chosen && !confirm && (
         <Modal title="Message details" onClose={() => setSelected('')}>
           <div className="sgDetail">
-            <EmailStatus status={chosen.status} />
+            <EmailStatus mail={chosen} task={chosenTask} />
             <p>
               To {chosen.to} · {dateLabel(chosen.createdAt)}
             </p>
@@ -681,13 +743,19 @@ export function Emails() {
             {chosen.status === 'preview' && (
               <p className="sgFine">Preview only. No email has been sent.</p>
             )}
-            {expired ? (
+            {chosen.error && (
+              <p role={chosen.status === 'failed' ? 'alert' : 'status'}>{chosen.error}</p>
+            )}
+            {pastDue &&
+              !chosen.retryBlocked &&
+              (chosen.status === 'failed' || chosen.status === 'preview') && (
+                <p role="status">The task deadline has passed. Email delivery is closed.</p>
+              )}
+            {expired && !pastDue && !chosen.retryBlocked && (
               <p role="alert">
-                The 23-hour retry window has ended. Check the provider’s delivery log before following
-                up.
+                The 23-hour retry window has ended. Check the provider’s delivery log before
+                following up.
               </p>
-            ) : (
-              chosen.error && <p role="alert">{chosen.error}</p>
             )}
             <div className="actions">
               <button className="btn" onClick={() => setSelected('')}>
@@ -711,8 +779,10 @@ export function Emails() {
           <div className="sgDetail">
             <p>
               {confirm === 'enable'
-                ? 'Enabling delivery can immediately email opted-in students across all courses about eligible open tasks, including existing high risk signals. Future saves can also send email.'
-                : 'This will submit the message for delivery to ' + chosen?.to + '.'}
+                ? 'Enabling delivery can immediately email opted-in students across all courses about open high-risk tasks with future deadlines. Future saves can also send email.'
+                : canRetry
+                  ? 'This will submit the message for delivery to ' + chosen.to + '.'
+                  : 'This reminder is no longer eligible for delivery.'}
             </p>
             <div className="actions">
               <button className="btn" disabled={busy} onClick={() => setConfirm(null)}>
@@ -723,7 +793,8 @@ export function Emails() {
                 disabled={busy || (confirm === 'retry' && !canRetry)}
                 onClick={async () => {
                   if (confirm === 'enable') await toggle(true)
-                  else if (chosen && (await retryMail(chosen.id))) setConfirm(null)
+                  else if (!canRetry || !(Date.parse(chosenTask.due) > Date.now())) setConfirm(null)
+                  else if (await retryMail(chosen.id)) setConfirm(null)
                 }}
               >
                 {confirm === 'enable' ? 'Enable and send' : 'Send again'}

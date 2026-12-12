@@ -19,6 +19,7 @@ import {
 import { advisorEvents } from '../advisor-data'
 import { useWorkspace, Modal } from './workspace'
 import { CourseFilter } from './CourseFilter'
+import { studentLabel } from './student-identity'
 import { includesCourse, matchesStudent, unrestricted, type CourseScope } from './course-scope'
 import {
   averageGrade,
@@ -444,7 +445,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                         )
                       }
                     >
-                      {s.name}
+                      {studentLabel(s, data.students)}
                     </button>
                     <span className="acSmall">
                       {s.year} · {count(marks.length, 'grade')}

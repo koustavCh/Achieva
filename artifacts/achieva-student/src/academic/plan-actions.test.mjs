@@ -4,6 +4,9 @@ import {
   alertsFor,
   assignedTasks,
   linkedId,
+  linkedReminder,
+  removePlans,
+  savePlan,
   saveReminder,
   setPlanDone,
   unreadAlerts,
@@ -41,6 +44,77 @@ const fixture = () => ({
   completed: {},
   dismissed: [],
   grades: [],
+})
+
+for (const courseId of [undefined, 'art']) {
+  const destination = courseId ?? 'Personal'
+  test('moving a linked alert to ' + destination + ' makes it independent of all plan controls', () => {
+    const d = fixture()
+    d.students[0].courseIds.push('art')
+    const source = d.plans[0]
+    const old = d.reminders[0]
+    const unrelated = { ...old, id: 'unrelated' }
+    d.reminders.push(unrelated)
+    saveReminder(d, { ...old, courseId, title: 'Moved', at: time(-1) })
+    assert.equal(d.reminders.length, 2)
+    assert.equal(linkedReminder(d, source), undefined)
+    const moved = structuredClone(d.reminders.find((r) => r.title === 'Moved'))
+    assert.notEqual(moved.id, old.id)
+    assert.equal(moved.courseId, courseId)
+    assert.equal(moved.at, time(-1))
+    setPlanDone(d, source.id, true)
+    assert.equal(unreadAlerts(d, 's', [], noon), 1)
+    setPlanDone(d, source.id, false)
+    savePlan(d, { ...source, title: 'Updated' }, old)
+    assert.equal(d.reminders.length, 3, 'a replacement plan alert must not overwrite the moved alert')
+    removePlans(d, 's', (p) => p.id === source.id)
+    assert.deepEqual(d.plans, [])
+    assert.deepEqual(d.reminders, [unrelated, moved])
+  })
+
+  test(
+    'legacy alert in ' + destination + ' remains visible when the old plan is completed or deleted',
+    () => {
+      const d = fixture()
+      d.students[0].courseIds.push('art')
+      const original = { ...d.reminders[0], courseId }
+      d.reminders[0] = { ...original }
+      setPlanDone(d, 'p1', true)
+      assert.equal(alertsFor(d, 's', [], noon)[0].later, true)
+      assert.equal(linkedReminder(d, d.plans[0]), undefined)
+      removePlans(d, 's', (p) => p.id === 'p1')
+      assert.equal(d.reminders.length, 1)
+      assert.notEqual(d.reminders[0].id, original.id)
+      assert.deepEqual(d.reminders[0], { ...original, id: d.reminders[0].id })
+    },
+  )
+}
+
+test('editing the source plan cannot reclaim an older alert reassigned to the same destination', () => {
+  const d = fixture()
+  d.reminders[0].courseId = 'art'
+  const plan = { ...d.plans[0], courseId: 'art' }
+  savePlan(d, plan, { title: 'New reminder', at: time(30), read: false })
+  assert.equal(linkedReminder(d, plan).title, 'New reminder')
+  assert.equal(d.reminders.length, 2)
+  savePlan(d, plan)
+  assert.equal(d.reminders.length, 1, 'turning off an alert should only remove the genuine link')
+  assert.equal(d.reminders[0].title, 'Review')
+  assert.notEqual(d.reminders[0].id, linkedId(plan.id))
+})
+
+test('moving a plan itself keeps its active link and deletion removes only that reminder', () => {
+  const d = fixture()
+  const plan = { ...d.plans[0], courseId: 'art' }
+  const other = { ...d.reminders[0], studentId: 'other', id: 'other-reminder' }
+  d.reminders.push(other)
+  savePlan(d, plan, d.reminders[0])
+  assert.equal(d.reminders.length, 2)
+  assert.equal(linkedReminder(d, plan).courseId, 'art')
+  setPlanDone(d, plan.id, true)
+  assert.equal(linkedReminder(d, plan).read, true)
+  removePlans(d, 's', (p) => p.id === plan.id)
+  assert.deepEqual(d.reminders, [other])
 })
 
 test('completing from either screen suppresses the linked alert now and after its scheduled time', () => {

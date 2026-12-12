@@ -39,6 +39,9 @@ import {
   assignedTasks,
   gradedIds,
   linkedId,
+  linkedReminder,
+  removePlans,
+  savePlan,
   saveReminder,
   setPlanDone,
   type AlertItem,
@@ -127,8 +130,13 @@ function EditItem({ student, editor, close }: EditorProps) {
   const planMode = editor.type === 'plan'
   const plan = editor.item && 'start' in editor.item ? editor.item : undefined
   const reminder = editor.item && 'at' in editor.item ? editor.item : undefined
-  const related =
-    plan && data.reminders.find((r) => r.id === linkedId(plan.id) && r.studentId === student.id)
+  const related = plan && linkedReminder(data, plan)
+  const sourcePlan =
+    reminder &&
+    data.plans.find(
+      (p) =>
+        p.studentId === student.id && p.courseId === reminder.courseId && linkedId(p.id) === reminder.id,
+    )
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
   const [course, setCourse] = useState(() => {
     if (editor.item) return editor.item.courseId ?? ''
@@ -167,10 +175,8 @@ function EditItem({ student, editor, close }: EditorProps) {
       const key = editor.item.id
       const ok = await save(
         (d) => {
-          if (planMode) d.plans = d.plans.filter((p) => p.studentId !== sid || p.id !== key)
-          d.reminders = d.reminders.filter(
-            (r) => r.studentId !== sid || r.id !== (planMode ? linkedId(key) : key),
-          )
+          if (planMode) removePlans(d, sid, (p) => p.id === key)
+          else d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== key)
         },
         planMode ? 'Study plan deleted' : 'Alert deleted',
       )
@@ -199,21 +205,15 @@ function EditItem({ student, editor, close }: EditorProps) {
             minutes: +minutes,
             done: d.plans.find((p) => p.id === key && p.studentId === sid)?.done ?? false,
           }
-          d.plans = d.plans.filter((p) => p.studentId !== sid || p.id !== key)
-          d.plans.push(updated)
           if (lead === 'none') {
-            d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== linkedId(key))
+            savePlan(d, updated)
           } else {
             const delta =
               lead === 'keep' && related && plan
                 ? Date.parse(plan.start) - Date.parse(related.at)
                 : Number(lead) * 60000
             const time = new Date(+at - delta).toISOString()
-            saveReminder(d, {
-              id: linkedId(key),
-              studentId: sid,
-              taskId: updated.taskId,
-              courseId: course,
+            savePlan(d, updated, {
               at: time,
               title: lead === 'keep' && related && related.title !== plan?.title ? related.title : name,
               read: related?.at === time ? related.read : false,
@@ -281,6 +281,12 @@ function EditItem({ student, editor, close }: EditorProps) {
                 ))}
               </select>
             </label>
+            {sourcePlan && course !== sourcePlan.courseId && (
+              <p role="status">
+                This alert will be independent of <strong>{sourcePlan.title}</strong>. Changing or
+                deleting that study plan will no longer affect this alert.
+              </p>
+            )}
             {course && (
               <label className="field">
                 Task (optional)

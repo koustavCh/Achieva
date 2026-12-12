@@ -1,24 +1,83 @@
 import { includesCourse, unrestricted } from './course-scope.ts'
-import { isAssigned, type Data, type Reminder, type Risk, type Student, type Task } from './types.ts'
+import {
+  id,
+  isAssigned,
+  type Data,
+  type Plan,
+  type Reminder,
+  type Risk,
+  type Student,
+  type Task,
+} from './types.ts'
 
 export const linkedId = (planId: string) => 'plan-' + planId
+
+// Earlier versions retained a plan's ID after an alert was moved to Personal
+// or another course. Those alerts belong to the student independently.
+export function linkedReminder(d: Data, plan: Plan) {
+  return d.reminders.find(
+    (r) => r.studentId === plan.studentId && r.id === linkedId(plan.id) && r.courseId === plan.courseId,
+  )
+}
+
+function standalone(d: Data, r: Reminder) {
+  const alert = { ...r, id: id() }
+  if (r.taskId && !d.tasks.some((t) => t.id === r.taskId && t.courseId === r.courseId))
+    delete alert.taskId
+  return alert
+}
+
+export function removePlans(d: Data, sid: string, remove: (p: Plan) => boolean) {
+  const removed = new Map<string, Plan>()
+  d.plans = d.plans.filter((p) => {
+    if (p.studentId !== sid || !remove(p)) return true
+    removed.set(linkedId(p.id), p)
+    return false
+  })
+  if (!removed.size) return
+  d.reminders = d.reminders.flatMap((r) => {
+    const plan = removed.get(r.id)
+    if (!plan || r.studentId !== sid) return [r]
+    return r.courseId === plan.courseId ? [] : [standalone(d, r)]
+  })
+}
+
+export function savePlan(d: Data, plan: Plan, alert?: Pick<Reminder, 'title' | 'at' | 'read'>) {
+  // Check the old course before replacing the plan, even if its new course
+  // happens to match the destination of a previously moved alert.
+  removePlans(d, plan.studentId, (p) => p.id === plan.id)
+  d.plans.push(plan)
+  if (alert)
+    d.reminders.push({
+      id: linkedId(plan.id),
+      studentId: plan.studentId,
+      courseId: plan.courseId,
+      taskId: plan.taskId,
+      title: alert.title,
+      at: alert.at,
+      read: plan.done || alert.read,
+    })
+}
 
 export function setPlanDone(d: Data, planId: string, done: boolean) {
   const plan = d.plans.find((p) => p.id === planId)
   if (!plan) return
   const reopened = plan.done && !done
   plan.done = done
-  const reminder = d.reminders.find((r) => r.studentId === plan.studentId && r.id === linkedId(planId))
+  const reminder = linkedReminder(d, plan)
   // Keep the time and title. Reopening restores the alert without creating a duplicate.
   if (reminder && (done || reopened)) reminder.read = done
 }
 
 export function saveReminder(d: Data, reminder: Reminder) {
-  const linked = d.plans.find(
-    (p) => p.studentId === reminder.studentId && linkedId(p.id) === reminder.id,
+  const plan = d.plans.find((p) => p.studentId === reminder.studentId && linkedId(p.id) === reminder.id)
+  const existing = d.reminders.find((r) => r.studentId === reminder.studentId && r.id === reminder.id)
+  const moved =
+    plan && (plan.courseId !== reminder.courseId || (existing && existing.courseId !== plan.courseId))
+  d.reminders = d.reminders.filter((r) => r !== existing)
+  d.reminders.push(
+    moved ? standalone(d, reminder) : { ...reminder, read: !!plan?.done || reminder.read },
   )
-  d.reminders = d.reminders.filter((r) => r.studentId !== reminder.studentId || r.id !== reminder.id)
-  d.reminders.push({ ...reminder, read: !!linked?.done || reminder.read })
 }
 
 export function assignedTasks(data: Data, student: Student) {
@@ -50,17 +109,16 @@ export function alertsFor(data: Data, sid: string, risks: Risk[], now: number): 
   // Older saves sometimes changed only the plan's done flag. Derive visibility from
   // the current session as well as the stored reminder so those alarms stay quiet.
   const assigned = assignedTasks(data, student)
-  const muted = new Set(
+  const muted = new Map(
     data.plans
       .filter((p) => p.studentId === sid && (p.done || (p.taskId && !assigned.has(p.taskId))))
-      .map((p) => linkedId(p.id)),
+      .map((p) => [linkedId(p.id), p.courseId]),
   )
   const items: AlertItem[] = data.reminders
     .filter(
       (r) =>
         r.studentId === sid &&
-        !muted.has(r.id) &&
-        (!r.courseId || student.courseIds.includes(r.courseId)) &&
+        (!r.courseId || (student.courseIds.includes(r.courseId) && muted.get(r.id) !== r.courseId)) &&
         (!r.taskId || assigned.has(r.taskId)),
     )
     .map((r) => ({

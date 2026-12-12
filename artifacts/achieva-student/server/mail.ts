@@ -12,6 +12,7 @@ export function configured(env: Provider) {
 
 // Never send to the sample roster, even if its display name or email was edited.
 function allowed(s: Student) {
+  if (!validEmail(s.email)) return false
   const domain = s.email.split('@')[1].toLowerCase()
   return (
     s.emailOptIn &&
@@ -34,7 +35,20 @@ function message(s: Student, t: Task) {
   return { to: s.email, subject, body }
 }
 
-type PendingMail = Mail & { reservedAt?: number }
+type PendingMail = Mail & {
+  reservedAt?: number
+  sendBefore?: number
+  retrying?: boolean
+}
+
+const deadlinePassed = 'The task deadline has passed. Email delivery is closed.'
+const changedTask = 'The task changed after this attempt. Check the provider log before following up.'
+
+function clearReservation(entry: PendingMail) {
+  delete entry.reservedAt
+  delete entry.sendBefore
+  delete entry.retrying
+}
 
 function logEntry(s: Student, t: Task, now: number): Mail {
   return {
@@ -79,7 +93,31 @@ export function reconcile(
     if (prior?.status === 'sent') continue
     const sameRecipient = prior?.to === student.email
     const entry: PendingMail = prior && sameRecipient ? { ...prior } : logEntry(student, task, now)
-    if (entry.status === 'preview') Object.assign(entry, message(student, task))
+    // Re-evaluate the current deadline on every save and read.
+    if (entry.retryBlocked) {
+      delete entry.retryBlocked
+      delete entry.error
+    }
+    if (entry.status === 'preview') {
+      Object.assign(entry, message(student, task))
+      delete entry.error
+    }
+    // Keep overdue estimates available for review, even when consent or delivery
+    // is enabled later. Only future tasks may consume a delivery slot.
+    const deadline = Date.parse(task.due)
+    // A retry reuses the original body and key. Extending a deadline cannot
+    // make an obsolete reminder safe to resend.
+    const staleAttempt = entry.status === 'failed' && entry.body !== message(student, task).body
+    if (!(deadline > now) || staleAttempt) {
+      const reason = deadline > now ? changedTask : deadlinePassed
+      if (retry === entry.id) throw new Problem(reason)
+      if (entry.status !== 'queued') {
+        entry.retryBlocked = true
+        entry.error = reason
+      }
+      mail.push(entry)
+      continue
+    }
     const retrying = retry === entry.id && entry.status === 'failed'
     if (
       live &&
@@ -94,6 +132,8 @@ export function reconcile(
       if (++queued <= 8) {
         entry.status = 'queued'
         entry.reservedAt = now
+        entry.sendBefore = deadline
+        entry.retrying = retrying
         if (!retrying) entry.createdAt = new Date(now).toISOString()
         delete entry.error
       } else {
@@ -114,7 +154,7 @@ export function reconcile(
 export function recoverInterrupted(mail: PendingMail[]) {
   for (const m of mail) {
     if (m.status === 'queued' && Date.now() - (m.reservedAt ?? Date.parse(m.createdAt)) > 90_000) {
-      delete m.reservedAt
+      clearReservation(m)
       m.status = 'failed'
       m.error = 'Delivery confirmation was interrupted. Check the provider log before retrying.'
     }
@@ -125,7 +165,15 @@ export function recoverInterrupted(mail: PendingMail[]) {
 // Never forward a secret on a redirect or expose the provider response to the client.
 export async function deliver(entry: PendingMail, env: Provider) {
   if (!configured(env) || entry.status !== 'queued') return
-  delete entry.reservedAt
+  // The database claim can cross the cutoff. Recheck immediately before sending.
+  const { sendBefore, retrying } = entry
+  clearReservation(entry)
+  if (sendBefore === undefined || !(sendBefore > Date.now())) {
+    entry.status = retrying ? 'failed' : 'preview'
+    entry.retryBlocked = true
+    entry.error = deadlinePassed
+    return
+  }
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',

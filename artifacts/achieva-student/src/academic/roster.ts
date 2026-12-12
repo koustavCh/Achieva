@@ -1,3 +1,4 @@
+import { searchKey } from './student-identity.ts'
 import { includesCourse, matchesStudent, type CourseScope } from './course-scope.ts'
 import { isAssigned, rawScore, type Data, type Risk, type Student } from './types.ts'
 
@@ -71,14 +72,14 @@ export function rosterRows(
   search: string,
   levels: SortLevel[],
 ): RosterRow[] {
-  const needle = search.trim().toLowerCase()
+  const needle = searchKey(search)
   const tasks = data.tasks.filter((task) => includesCourse(scope, task.courseId))
   const marks = byStudentTask(data.grades)
   const estimates = byStudentTask(risks)
   const rows: RosterRow[] = []
   for (const s of data.students) {
     if (!matchesStudent(scope, s)) continue
-    if (![s.name, s.email, s.year].join(' ').toLowerCase().includes(needle)) continue
+    if (!searchKey([s.name, s.email, s.year].join(' ')).includes(needle)) continue
     const values: number[] = []
     const byCourse = new Map<string, number[]>()
     for (const cid of s.courseIds) if (includesCourse(scope, cid)) byCourse.set(cid, [])

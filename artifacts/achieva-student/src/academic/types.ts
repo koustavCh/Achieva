@@ -79,6 +79,7 @@ export type Mail = {
   status: 'preview' | 'sent' | 'failed' | 'queued'
   createdAt: string
   error?: string
+  retryBlocked?: boolean
 }
 export type State = {
   version: number

@@ -490,6 +490,11 @@ input::placeholder {
   font-size: 1.2rem;
   overflow-wrap: anywhere;
 }
+.modalSaving {
+  margin-left: auto;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
 .modalInside {
   padding: 22px 24px 24px;
 }
@@ -549,6 +554,9 @@ input::placeholder {
   font-size: 0.875rem;
 }
 .asStudent select {
+  min-width: 0;
+  max-width: 60%;
+  text-overflow: ellipsis;
   min-height: 34px;
   padding-block: 6px;
   border: 0;
