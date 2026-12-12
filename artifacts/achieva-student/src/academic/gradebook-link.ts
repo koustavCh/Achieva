@@ -1,40 +1,77 @@
 import type { Student } from './types.ts'
 
-// null means explicitly unrestricted. Empty and duplicate IDs must fail closed,
-// even on the first render before a dialog or selection handler can run.
+// Single-record URLs are also used by Overview, Students, Search and Risk signals.
+// null is unrestricted, while an empty string represents an invalid restriction.
+export type GradeChoice = string | string[] | null
 export type GradeLink = {
-  student: string | null
-  task: string | null
+  student: GradeChoice
+  task: GradeChoice
   focusCourse: string | null
   tab: 'grades' | 'tasks'
 }
+export const gradeIds = (choice: GradeChoice) =>
+  choice === null ? [] : typeof choice === 'string' ? [choice] : choice
+export const gradeChoice = (ids: string[]): GradeChoice => (ids.length > 1 ? ids : (ids[0] ?? null))
 
-export function readGradeLink(params: URLSearchParams): GradeLink {
+// Large classes can exceed a server's URL limit. Store only oversized lists in
+// the browser entry, with an explicit marker that blocks unscoped restores.
+type Overflow = Partial<Record<'student' | 'task', string>>
+export function readGradeLink(params: URLSearchParams, overflow?: Overflow): GradeLink {
   function single(key: string) {
     const ids = params.getAll(key)
     return ids.length > 1 ? '' : (ids[0] ?? null)
   }
+  function selection(key: 'student' | 'task') {
+    const one = single(key)
+    const packed = single(key + 'Set')
+    if (packed === null) return one
+    if (one !== null) return ''
+    const value = packed === '@' ? overflow?.[key] : packed
+    if (typeof value !== 'string') return ''
+    const ids = value.split(',')
+    return ids.length > 1 &&
+      new Set(ids).size === ids.length &&
+      ids.every((id) => /^[a-zA-Z0-9_.:-]{1,128}$/.test(id))
+      ? ids
+      : ''
+  }
   return {
-    student: single('student'),
-    task: single('task'),
+    student: selection('student'),
+    task: selection('task'),
     focusCourse: single('focusCourse'),
     tab: params.has('tasks') ? 'tasks' : 'grades',
   }
 }
 
-export function writeGradeLink(params: URLSearchParams, link: GradeLink) {
+export function writeGradeLink(params: URLSearchParams, link: GradeLink, overflow?: Overflow) {
   const next = new URLSearchParams(params)
-  // Consume only one-shot commands. The selection itself belongs to this history entry.
-  for (const key of ['new', 'grade', 'tasks']) next.delete(key)
-  for (const key of ['student', 'task', 'focusCourse'] as const) {
-    const id = link[key]
-    if (id === null) next.delete(key)
-    else next.set(key, id)
+  for (const key of [
+    'new',
+    'grade',
+    'tasks',
+    'student',
+    'task',
+    'studentSet',
+    'taskSet',
+    'focusCourse',
+  ])
+    next.delete(key)
+  for (const key of ['student', 'task'] as const) {
+    const value = link[key]
+    if (Array.isArray(value)) {
+      const list = value.join(',')
+      if (overflow && encodeURIComponent(list).length > 3000) {
+        overflow[key] = list
+        next.set(key + 'Set', '@')
+      } else next.set(key + 'Set', list)
+    } else if (value !== null) next.set(key, value)
   }
+  if (link.focusCourse !== null) next.set('focusCourse', link.focusCourse)
   if (link.tab === 'tasks') next.set('tasks', '1')
   return next.toString()
 }
 
-export function gradeStudents(students: Student[], id: string | null) {
-  return id === null ? students : students.filter((student) => student.id === id)
+export function gradeStudents(students: Student[], choice: GradeChoice) {
+  const ids = new Set(gradeIds(choice))
+  return choice === null ? students : students.filter((student) => ids.has(student.id))
 }

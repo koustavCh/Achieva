@@ -1,0 +1,83 @@
+import { gradeIds, gradeStudents, type GradeLink } from './gradebook-link.ts'
+import { includesCourse, focusedCourse, matchesStudent, type CourseScope } from './course-scope.ts'
+import { isAssigned, rawScore, type Data, type Grade, type Student, type Task } from './types.ts'
+import { searchKey } from './student-identity.ts'
+
+export const grading = ['Graded', 'Ungraded'] as const
+export const deadlines = ['Upcoming', 'Due today', 'Past due'] as const
+export type GradeStatus = (typeof grading)[number] | (typeof deadlines)[number]
+export function readStatuses(value: unknown) {
+  return [...grading, ...deadlines].filter(
+    (status) => Array.isArray(value) && value.includes(status),
+  )
+}
+
+// Local calendar boundaries account for days that are not 24 hours long.
+export function deadline(due: number, now: number): (typeof deadlines)[number] {
+  if (due <= now) return 'Past due'
+  const tomorrow = new Date(now)
+  tomorrow.setHours(24, 0, 0, 0)
+  return due < tomorrow.getTime() ? 'Due today' : 'Upcoming'
+}
+
+export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
+  const focus = focusedCourse(scope, link.focusCourse)
+  const roster = data.students
+    .filter((s) => matchesStudent(scope, s) && (!focus || s.courseIds.includes(focus)))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const students = gradeStudents(roster, link.student)
+  const studentIds = gradeIds(link.student)
+  // Tasks uses the existing student and course scope only. Grade-only controls
+  // may be restored on return, but never change counts or actions in Tasks.
+  const taskIds = link.tab === 'grades' ? gradeIds(link.task) : []
+  const chosen = new Set(taskIds)
+  const tasks = data.tasks
+    .filter(
+      (t) =>
+        includesCourse(scope, t.courseId) &&
+        (!focus || t.courseId === focus) &&
+        (!studentIds.length || students.some((s) => isAssigned(s, t))),
+    )
+    .sort((a, b) => Date.parse(b.due) - Date.parse(a.due))
+  const activeTasks = chosen.size ? tasks.filter((t) => chosen.has(t.id)) : tasks
+  return {
+    roster,
+    students,
+    studentIds,
+    tasks,
+    activeTasks,
+    taskIds,
+    unavailableStudents: studentIds.length ? studentIds.length - students.length : 0,
+    unavailableTasks: taskIds.length ? taskIds.length - activeTasks.length : 0,
+  }
+}
+
+export const gradeKey = (g: Pick<Grade, 'studentId' | 'taskId'>) =>
+  JSON.stringify([g.studentId, g.taskId])
+export function gradeRows(
+  students: Student[],
+  tasks: Task[],
+  grades: Map<string, Grade>,
+  search: string,
+  statuses: GradeStatus[],
+  now: number,
+) {
+  const needle = searchKey(search)
+  const marks = grading.filter((label) => statuses.includes(label))
+  const dates = deadlines.filter((label) => statuses.includes(label))
+  return tasks.flatMap((t) => {
+    if (dates.length && !dates.includes(deadline(Date.parse(t.due), now))) return []
+    return students
+      .filter(
+        (s) =>
+          isAssigned(s, t) &&
+          (!needle || searchKey([t.title, t.kind, s.name, s.email].join(' ')).includes(needle)),
+      )
+      .flatMap((s) => {
+        const key = gradeKey({ studentId: s.id, taskId: t.id })
+        const g = grades.get(key)
+        if (marks.length && !marks.includes(g ? 'Graded' : 'Ungraded')) return []
+        return [{ s, t, g, key, value: g ? rawScore(g, t) : null }]
+      })
+  })
+}

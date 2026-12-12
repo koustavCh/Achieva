@@ -27,14 +27,19 @@ import {
   type Student,
   type Task,
 } from './types'
-import { focusedCourse, includesCourse, matchesStudent } from './course-scope'
+import { focusedCourse, includesCourse } from './course-scope'
 import { studentLabel } from './student-identity'
 import { normalizedEmail, validEmail, hasEmailConsent } from './student-email'
 import { rosterRows } from './roster'
 import { readSort, StudentSort } from './StudentSort'
 import { CourseFilter } from './CourseFilter'
 import { dropEnrollment } from './enrollment'
-import { readGradeLink, writeGradeLink, gradeStudents } from './gradebook-link'
+import { readGradeLink, writeGradeLink, gradeChoice } from './gradebook-link'
+import { GradePicker } from './GradePicker'
+import { GradeStatusFilter } from './GradeStatusFilter'
+import { gradeScope, gradeRows, gradeKey as keyOf, readStatuses, deadlines } from './grade-filters'
+import { sortGrades, parseGradeOrder } from './grade-sort'
+import { GradeSort } from './GradeSort'
 import './instructor.css'
 
 const query = () => new URLSearchParams(window.location.search)
@@ -47,8 +52,6 @@ const nameParts = (name: string) =>
     .slice(0, 2)
     .join('')
     .toUpperCase()
-const byName = (a: Student, b: Student) => a.name.localeCompare(b.name)
-const keyOf = (g: Pick<Grade, 'studentId' | 'taskId'>) => JSON.stringify([g.studentId, g.taskId])
 const progress = (total: number, recorded: number) =>
   total ? Math.round((recorded / total) * 100) : 0
 
@@ -1064,8 +1067,18 @@ function TaskEditor({
 }
 
 type GradeTarget = { studentId: string; taskId: string; fixed?: boolean; lockStudent?: boolean }
-function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?: Grade) => void }) {
-  const { data, busy, save, scope } = useWorkspace()
+function GradeEditor({
+  initial,
+  close,
+  roster,
+  tasks,
+}: {
+  initial: GradeTarget
+  close: (grade?: Grade) => void
+  roster: Student[]
+  tasks: Task[]
+}) {
+  const { data, busy, save } = useWorkspace()
   const [studentId, setStudentId] = useState(initial.studentId)
   const [taskId, setTaskId] = useState(initial.taskId)
   const lookup = (s: string, t: string) =>
@@ -1075,15 +1088,11 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
   )
   const [error, setError] = useState('')
   const current = lookup(studentId, taskId)
-  const task = data.tasks.find((t) => t.id === taskId && includesCourse(scope, t.courseId))
-  const student = data.students.find((s) => s.id === studentId && matchesStudent(scope, s))
-  const assigned = data.tasks.filter(
-    (t) => includesCourse(scope, t.courseId) && (!student || isAssigned(student, t)),
-  )
+  const task = tasks.find((t) => t.id === taskId)
+  const student = roster.find((s) => s.id === studentId)
+  const assigned = tasks.filter((t) => !student || isAssigned(student, t))
   const courses = data.courses.filter((c) => assigned.some((t) => t.courseId === c.id))
-  const students = data.students
-    .filter((s) => matchesStudent(scope, s) && (!task || isAssigned(s, task)))
-    .sort(byName)
+  const students = roster.filter((s) => !task || isAssigned(s, task))
   const change = (s: string, t: string) => {
     setError('')
     setStudentId(s)
@@ -1224,126 +1233,166 @@ function GradeEditor({ initial, close }: { initial: GradeTarget; close: (grade?:
 }
 
 export function Gradebook() {
-  const { data, scope, setCourseId, save, navigate } = useWorkspace()
-  const [link, setLink] = useState(() => readGradeLink(query()))
-  const { student: sid, task: tid, focusCourse: focusId, tab } = link
+  const { data, scope, setCourseId, save, navigate, risks, notify } = useWorkspace()
+  const [link, setLink] = useState(() => readGradeLink(query(), history.state?.gradebook?.overflow))
+  const { focusCourse: focusId, tab } = link
   const focus = data.courses.find((c) => c.id === focusedCourse(scope, focusId))
   function changeLink(patch: Partial<typeof link>) {
     setLink((previous) => ({ ...previous, ...patch }))
   }
-  // Keep filters on this browser entry. Reload, Back, Forward and a conflict
-  // remount all read them synchronously, before any roster actions are displayed.
+  // Free-text searches can contain names or email addresses. Keep them out of URLs.
+  const [gradeSearch, setGradeSearch] = useState<string>(() =>
+    typeof history.state?.gradebook?.search === 'string' ? history.state.gradebook.search : '',
+  )
+  const [taskSearch, setTaskSearch] = useState('')
+  const search = tab === 'grades' ? gradeSearch : taskSearch
+  const [status, setStatus] = useState(() => readStatuses(history.state?.gradebook?.status))
+  const [order, setOrder] = useState(() => parseGradeOrder(history.state?.gradebook?.order))
+  // Browser history preserves the correct selections on refresh, Back, Forward
+  // and conflict recovery. Fresh links from elsewhere start with their own scope.
   useEffect(() => {
-    const search = writeGradeLink(query(), link)
-    const path = window.location.pathname + (search ? '?' + search : '') + window.location.hash
-    if (window.location.search !== (search ? '?' + search : ''))
-      window.history.replaceState(window.history.state, '', path)
-  }, [link])
+    const overflow = {}
+    const queryString = writeGradeLink(query(), link, overflow)
+    const path = location.pathname + (queryString ? '?' + queryString : '') + location.hash
+    const gradebook = { overflow, search: gradeSearch, status, order }
+    history.replaceState({ ...history.state, gradebook }, '', path)
+  }, [link, gradeSearch, status, order])
   useEffect(() => {
     if (focusId && !focus) changeLink({ focusCourse: null })
   }, [focusId, focus])
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [order, setOrder] = useState('recorded')
+
+  const {
+    roster,
+    students,
+    tasks,
+    activeTasks,
+    taskIds,
+    studentIds,
+    unavailableStudents,
+    unavailableTasks,
+  } = useMemo(() => gradeScope(data, scope, link), [data, scope, link])
+  const studentFilter = studentIds.length && students.length === 1 ? students[0] : undefined
+  const taskFilter = taskIds.length && activeTasks.length === 1 ? activeTasks[0] : undefined
+  const missingStudent = studentIds.length > 0 && !students.length
+  const missingTask = taskIds.length > 0 && !activeTasks.length
+  const unavailable = missingStudent || missingTask
+  const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
+  const studentOptions = useMemo(
+    () => roster.map((s) => ({ id: s.id, name: s.name, detail: s.email })),
+    [roster],
+  )
+  const taskOptions = useMemo(
+    () =>
+      tasks.map((t) => {
+        const course = data.courses.find((c) => c.id === t.courseId)
+        return {
+          id: t.id,
+          name: t.title,
+          group: t.kind,
+          keywords: course?.name,
+          detail: [course?.code, t.kind, dateLabel(t.due), t.maxPoints + ' pts'].join(' · '),
+        }
+      }),
+    [tasks, data.courses],
+  )
+
+  const defaultTarget = (): GradeTarget => ({
+    studentId: studentFilter?.id ?? '',
+    taskId: taskFilter?.id ?? '',
+    lockStudent: !!studentFilter,
+  })
   const [edit, setEdit] = useState<Task | 'new' | undefined>(() =>
     query().has('new') ? 'new' : undefined,
   )
   const [target, setTarget] = useState<GradeTarget | undefined>(() =>
-    !edit && query().has('grade')
-      ? { studentId: sid ?? '', taskId: tid ?? '', lockStudent: sid !== null }
-      : undefined,
+    !edit && query().has('grade') ? defaultTarget() : undefined,
   )
   const [confirm, setConfirm] = useState<Confirmation>()
   const { grades } = useMemo(() => gradeInfo(data), [data])
-  const roster = useMemo(
-    () =>
-      data.students
-        .filter((s) => matchesStudent(scope, s) && (!focus || s.courseIds.includes(focus.id)))
-        .sort(byName),
-    [scope, data, focus],
-  )
-  const students = useMemo(() => gradeStudents(roster, sid), [roster, sid])
-  const studentFilter = sid === null ? undefined : students[0]
-  const missingStudent = sid !== null && !studentFilter
-  const tasks = useMemo(
-    () =>
-      data.tasks
-        .filter(
-          (t) =>
-            includesCourse(scope, t.courseId) &&
-            (!focus || t.courseId === focus.id) &&
-            (!studentFilter || isAssigned(studentFilter, t)),
-        )
-        .sort((a, b) => Date.parse(b.due) - Date.parse(a.due)),
-    [data, scope, focus, studentFilter],
-  )
-  const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
-  const taskFilter = tasks.find((t) => t.id === tid)
-  const missingTask = tid !== null && !taskFilter
-  const unavailable = missingStudent || missingTask
   useEffect(() => {
     if (!unavailable) return
     setEdit(undefined)
     setTarget(undefined)
     setConfirm(undefined)
   }, [unavailable])
-  const needle = search.trim().toLowerCase()
+  // Re-evaluate deadlines at the next relevant instant, including local midnight.
+  const [clock, setClock] = useState(Date.now)
+  const trackDates = tab === 'grades' && deadlines.some((d) => status.includes(d))
+  useEffect(() => {
+    if (!trackDates) return
+    const now = Date.now()
+    const midnight = new Date(now).setHours(24, 0, 0, 0)
+    let next = midnight
+    for (const t of activeTasks) {
+      const due = Date.parse(t.due)
+      if (due > now && due < next) next = due
+    }
+    const refresh = () => setClock(Date.now())
+    const timer = window.setTimeout(refresh, Math.max(1, next - now + 1))
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [trackDates, clock, activeTasks])
   const rows = useMemo(() => {
     if (tab !== 'grades' || unavailable) return []
-    const result = (taskFilter ? [taskFilter] : tasks).flatMap((t) =>
-      students
-        .filter((s) => isAssigned(s, t))
-        .map((s) => {
-          const key = keyOf({ studentId: s.id, taskId: t.id })
-          const g = grades.get(key)
-          return { s, t, g, key, value: g ? rawScore(g, t) : null }
-        })
-        .filter(
-          ({ s, g }) =>
-            (status === 'graded' ? !!g : status === 'pending' ? !g : true) &&
-            [t.title, t.kind, s.name, s.email].join(' ').toLowerCase().includes(needle),
-        ),
-    )
-    return result.sort((a, b) => {
-      if (order === 'recorded')
-        return (
-          Number(!a.g) - Number(!b.g) ||
-          Date.parse(b.t.due) - Date.parse(a.t.due) ||
-          byName(a.s, b.s)
-        )
-      if (order === 'student') return byName(a.s, b.s) || Date.parse(b.t.due) - Date.parse(a.t.due)
-      if (order === 'recent' || order === 'first')
-        return (
-          (Date.parse(b.t.due) - Date.parse(a.t.due)) * (order === 'recent' ? 1 : -1) ||
-          byName(a.s, b.s)
-        )
-      if (a.value === null || b.value === null)
-        return Number(a.value === null) - Number(b.value === null)
-      return (a.value - b.value) * (order === 'low' ? 1 : -1)
-    })
-  }, [tasks, students, taskFilter, unavailable, grades, needle, order, status, tab])
+    const result = gradeRows(students, activeTasks, grades, gradeSearch, status, Date.now())
+    return sortGrades(result, order, data.courses, risks)
+  }, [
+    activeTasks,
+    students,
+    unavailable,
+    grades,
+    gradeSearch,
+    order,
+    status,
+    tab,
+    data.courses,
+    risks,
+    clock,
+  ])
+  const needle = taskSearch.trim().toLowerCase()
   const taskRows = tasks.filter((t) =>
     [t.title, t.kind, courseLabel(t.courseId)].join(' ').toLowerCase().includes(needle),
   )
   const filters = JSON.stringify([scope.ids, scope.match, link, search, status, unavailable])
-  const gradePage = usePage(rows, filters + '|' + order)
+  const gradePage = usePage(rows, JSON.stringify([filters, order]))
   const taskPage = usePage(taskRows, filters)
   const recorded = rows.filter((r) => r.g)
   const selection = useSelection(recorded.map((v) => v.key))
-  useEffect(() => selection.clear(), [filters])
+  // Filtering, enrollment changes or a deadline transition can invalidate
+  // the previous bulk selection. Sorting alone leaves its membership intact.
+  const membership = trackDates ? JSON.stringify(recorded.map((v) => v.key).sort()) : ''
+  useEffect(() => {
+    selection.clear()
+    setConfirm(undefined)
+  }, [filters, membership])
   function resetList() {
-    setSearch('')
-    setStatus('')
+    setGradeSearch('')
+    setTaskSearch('')
+    setStatus([])
     setOrder('recorded')
   }
   const hasFilters =
-    search || sid !== null || tid !== null || status || scope.ids.length > 0 || order !== 'recorded'
-  const clearFilters = hasFilters && (
+    search ||
+    studentIds.length ||
+    scope.ids.length ||
+    focus ||
+    (tab === 'grades' && (taskIds.length || status.length || order !== 'recorded'))
+  const clearFilters = !!hasFilters && (
     <button
       className="insLink"
       onClick={() => {
-        resetList()
-        changeLink({ student: null, task: null, focusCourse: null })
+        if (tab === 'grades') resetList()
+        else setTaskSearch('')
+        changeLink({
+          student: null,
+          ...(tab === 'grades' ? { task: null } : {}),
+          focusCourse: null,
+        })
         setCourseId('all')
       }}
     >
@@ -1380,6 +1429,22 @@ export function Gradebook() {
         </>
       ),
       action: async () => {
+        // A deadline may have passed while this tab was suspended with a
+        // confirmation open. Recheck before committing a destructive action.
+        if (trackDates) {
+          const now = Date.now()
+          const visible = new Set(
+            gradeRows(students, activeTasks, grades, gradeSearch, status, now)
+              .filter((r) => r.g)
+              .map((r) => r.key),
+          )
+          if (chosen.some(({ key }) => !visible.has(key))) {
+            setClock(now)
+            selection.clear()
+            notify('A deadline changed the results. Review the grades before deleting.')
+            return true
+          }
+        }
         const ok = await save(
           (d) => {
             d.grades = d.grades.filter((g) => !keySet.has(keyOf(g)))
@@ -1427,10 +1492,18 @@ export function Gradebook() {
     })
   }
   if (unavailable) {
-    const excluded = missingStudent ? data.students.find((s) => s.id === sid) : undefined
+    const excluded = missingStudent
+      ? data.students.find((s) => studentIds.includes(s.id))
+      : undefined
     const excludedTask =
       !missingStudent &&
-      data.tasks.find((t) => t.id === tid && (!studentFilter || isAssigned(studentFilter, t)))
+      data.tasks.find(
+        (t) =>
+          taskIds.includes(t.id) &&
+          (!studentIds.length || students.some((s) => isAssigned(s, t))) &&
+          (!includesCourse(scope, t.courseId) || (focus && t.courseId !== focus.id)),
+      )
+    const multiple = missingStudent ? studentIds.length > 1 : taskIds.length > 1
     return (
       <div className="insPage">
         <div className="pageHead">
@@ -1440,13 +1513,17 @@ export function Gradebook() {
           <NoRows
             title={missingStudent ? 'Student unavailable' : 'Task unavailable'}
             note={
-              excluded
-                ? studentLabel(excluded, data.students) + ' is outside the selected courses.'
-                : excludedTask
-                  ? excludedTask.title + ' is outside the selected courses.'
-                  : missingStudent
-                    ? 'This student link is invalid or the student has been removed from the roster.'
-                    : 'This task was removed or is unavailable for the selected student or courses.'
+              multiple
+                ? missingStudent
+                  ? 'None of the selected students are available in this roster. Review the course or student selection.'
+                  : 'None of the selected tasks are available for these students and courses.'
+                : excluded
+                  ? studentLabel(excluded, data.students) + ' is outside the selected courses.'
+                  : excludedTask
+                    ? excludedTask.title + ' is outside the selected courses.'
+                    : missingStudent
+                      ? 'This student link is invalid or the student has been removed from the roster.'
+                      : 'This task was removed or is unavailable for the selected student or courses.'
             }
           >
             {excluded || excludedTask ? (
@@ -1468,7 +1545,10 @@ export function Gradebook() {
                 Clear task filter
               </button>
             )}
-            {missingStudent && (
+            {(missingStudent ||
+              (missingTask &&
+                studentIds.length > 0 &&
+                data.tasks.some((t) => taskIds.includes(t.id)))) && (
               <button className="btn" onClick={() => changeLink({ student: null })}>
                 Clear student filter
               </button>
@@ -1492,7 +1572,10 @@ export function Gradebook() {
             {studentFilter
               ? (tab === 'tasks' ? 'Showing tasks for ' : 'Showing grades for ') +
                 studentLabel(studentFilter, data.students)
-              : 'Set tasks and record individual scores for each course.'}
+              : studentIds.length
+                ? (tab === 'tasks' ? 'Showing tasks for ' : 'Showing grades for ') +
+                  labelCount(students.length, 'selected student')
+                : 'Set tasks and record individual scores for each course.'}
           </p>
         </div>
         <div className="insRow">
@@ -1503,13 +1586,7 @@ export function Gradebook() {
           <button
             className="btn primary"
             disabled={!tasks.length || !students.length}
-            onClick={() =>
-              setTarget({
-                studentId: studentFilter?.id ?? '',
-                taskId: taskFilter?.id ?? '',
-                lockStudent: !!studentFilter,
-              })
-            }
+            onClick={() => setTarget(defaultTarget())}
           >
             <GraduationCap size={18} />
             Add grade
@@ -1525,8 +1602,8 @@ export function Gradebook() {
                 aria-pressed={tab === k}
                 onClick={() => {
                   if (tab !== k) {
-                    resetList()
-                    changeLink({ tab: k, task: null })
+                    setTaskSearch('')
+                    changeLink({ tab: k })
                   }
                 }}
               >
@@ -1545,61 +1622,50 @@ export function Gradebook() {
           )}
           <CourseFilter />
         </div>
+        {(unavailableStudents > 0 || unavailableTasks > 0) && (
+          <div className="insBar insPartial" role="status">
+            <span>
+              {[
+                unavailableStudents ? labelCount(unavailableStudents, 'selected student') : '',
+                unavailableTasks ? labelCount(unavailableTasks, 'selected task') : '',
+              ]
+                .filter(Boolean)
+                .join(' and ')}{' '}
+              unavailable in this view. Showing the remaining selection.
+            </span>
+            <button
+              className="insLink"
+              onClick={() =>
+                changeLink({
+                  ...(unavailableStudents
+                    ? { student: gradeChoice(students.map((s) => s.id)) }
+                    : {}),
+                  ...(unavailableTasks ? { task: gradeChoice(activeTasks.map((t) => t.id)) } : {}),
+                })
+              }
+            >
+              Remove unavailable
+            </button>
+          </div>
+        )}
         {tab === 'grades' ? (
           <>
             <div className="insBar insGradeFilters">
-              <Finder label="Find student or task" value={search} change={setSearch} />
-              <select
-                value={studentFilter?.id ?? ''}
-                aria-label="Filter by student"
-                onChange={(e) => {
-                  const next = roster.find((s) => s.id === e.target.value)
-                  changeLink({
-                    student: next?.id ?? null,
-                    task: taskFilter && next && !isAssigned(next, taskFilter) ? null : tid,
-                  })
-                }}
-              >
-                <option value="">All students</option>
-                {roster.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {studentLabel(s, data.students)}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Filter by task"
-                value={taskFilter?.id ?? ''}
-                onChange={(e) => changeLink({ task: e.target.value || null })}
-              >
-                <option value="">All tasks</option>
-                {tasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {courseLabel(t.courseId)} · {t.title}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Grade status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-              >
-                <option value="">All statuses</option>
-                <option value="graded">Graded</option>
-                <option value="pending">Ungraded</option>
-              </select>
-              <select
-                aria-label="Sort grades"
-                value={order}
-                onChange={(e) => setOrder(e.target.value)}
-              >
-                <option value="recorded">Graded first</option>
-                <option value="recent">Latest due</option>
-                <option value="first">Earliest due</option>
-                <option value="student">Student A–Z</option>
-                <option value="low">Lowest score</option>
-                <option value="high">Highest score</option>
-              </select>
+              <Finder label="Find student or task" value={gradeSearch} change={setGradeSearch} />
+              <GradePicker
+                kind="student"
+                options={studentOptions}
+                selected={studentIds}
+                change={(ids) => changeLink({ student: gradeChoice(ids) })}
+              />
+              <GradePicker
+                kind="task"
+                options={taskOptions}
+                selected={taskIds}
+                change={(ids) => changeLink({ task: gradeChoice(ids) })}
+              />
+              <GradeStatusFilter selected={status} change={setStatus} />
+              <GradeSort value={order} change={setOrder} />
             </div>
             <div className="insMeta">
               <span>
@@ -1716,11 +1782,15 @@ export function Gradebook() {
         ) : (
           <>
             <div className="insBar">
-              <Finder value={search} change={setSearch} label="Find a task, type or course" />
+              <Finder
+                value={taskSearch}
+                change={setTaskSearch}
+                label="Find a task, type or course"
+              />
               <span className="insHelp">{labelCount(taskRows.length, 'task')}</span>
               {clearFilters}
             </div>
-            {studentFilter && (
+            {studentIds.length > 0 && (
               <div className="insMeta">Task edits and deletions apply to the entire course.</div>
             )}
             {taskPage.rows.length ? (
@@ -1804,7 +1874,11 @@ export function Gradebook() {
           }
           close={(t) => {
             setEdit(undefined)
-            if (t && edit === 'new' && (!studentFilter || isAssigned(studentFilter, t))) {
+            if (
+              t &&
+              edit === 'new' &&
+              (!studentIds.length || students.some((s) => isAssigned(s, t)))
+            ) {
               if (focus && focus.id !== t.courseId) changeLink({ focusCourse: null })
               openGrades(t.id)
             }
@@ -1814,14 +1888,16 @@ export function Gradebook() {
       {target && (
         <GradeEditor
           initial={target}
+          roster={students}
+          tasks={taskIds.length > 1 ? activeTasks : tasks}
           close={(grade) => {
             setTarget(undefined)
             if (grade && !target.fixed) {
               resetList()
               changeLink({
                 tab: 'grades',
-                task: grade.taskId,
-                student: grade.studentId,
+                task: taskIds.length > 1 ? link.task : grade.taskId,
+                student: studentIds.length > 1 ? link.student : grade.studentId,
                 focusCourse: focus && tasks.some((t) => t.id === grade.taskId) ? focus.id : null,
               })
             }
