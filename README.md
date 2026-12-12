@@ -1,23 +1,43 @@
-# Achieva Student Dashboard
+# Achieva
 
-A student workspace for tracking coursework, weekly schedules, study habits, classmates, alerts and academic progress, with a separate advisor view. The app currently runs on demo data stored in the frontend.
+Achieva is an owner-only academic workspace. Start on **Instructor overview**. The profile menu switches between Instructor, Student and Advisor views of the same records. In Student view, the selector above the page chooses whose schedule to work on. The controls demonstrate the three workflows within a single account. Separate student logins, delegated instructor access and a shared institutional roster would require server-side membership and permissions before inviting anyone.
 
-## Tech stack
+## First use
 
-- pnpm workspace (Node.js 24, TypeScript 5.9)
-- `artifacts/achieva-student`: React 19 + Vite 7, Tailwind CSS 4, Radix UI, wouter for routing
-- `artifacts/mockup-sandbox`: a component preview sandbox (not deployed)
-- `artifacts/api-server` and `lib/*`: an Express API scaffold, OpenAPI spec, generated clients and a Drizzle schema (not used by the deployed frontend yet)
+The first visit creates four courses and twelve fictional students with sample grades and assignments. The hosted workspace saves changes in Sites D1, including deletions, across sessions. Reloading does not restore the sample records.
 
-## Running locally
+- In **Students**, add, edit or remove enrollments. Removing a student also removes that student's associated grades, plans and alerts.
+- In **Gradebook**, use **Tasks** for assessment names, deadlines and maximum points. Record, edit or delete scores in **Grades**. The header checkbox selects all matching records across pages. Review filters and the confirmation before bulk deletion.
+- **Risk signals** estimates the probability of scoring below 70% per student and task. Select **Details** to see the contributing factors. A score of 60% or higher on the probability scale triggers a high-risk flag. The illustrative logistic regression was fitted to synthetic outcomes. It needs validation against authorized real outcomes before use with students. See the [model and reproducible fit](artifacts/achieva-student/src/academic/risk-model.md).
+- In **Student**, create sessions in **Study planner**, link an optional task and choose a reminder. Use **Alerts** for standalone reminders and risk check-ins. Times display in the browser's time zone. In-app alerts become visible when the workspace is open or reopened.
+- **Advisor** provides a read-only view of the roster, courses, schedule and risk estimates.
 
-```bash
-pnpm install
-pnpm --filter @workspace/achieva-student run dev
+## Email delivery
+
+**Emails** shows previews by default. Live sending requires all of the following.
+
+1. Configure the server secret `RESEND_API_KEY` and a verified sender address in `ALERT_FROM` on the private Site. Keep credentials out of source control and the browser.
+2. Confirm the student has agreed to email at the recorded address and select the consent checkbox on the student record. Changing the address clears consent. Sample students always stay in preview.
+3. Review eligible messages and enable live delivery in **Emails**. Saving the setting can send eligible pending alerts immediately.
+
+On a save, the server checks high-risk tasks that are ungraded and incomplete. It records provider acceptance once per student and task, retains a retry key, and attempts up to eight messages per save. Review failures in **Emails**. Check provider logs before retrying interrupted sends. A receipt indicates provider acceptance only. There is no background timer or email delivery for personal reminders. Previews omit scores and names from the message body.
+
+## Development
+
+Use Node 24 and the pinned pnpm version.
+
+```sh
+corepack pnpm install --frozen-lockfile
+corepack pnpm dev
 ```
 
-`PORT` (default `5173`) and `BASE_PATH` (default `/`) can be set to override the dev server port and the base URL.
+The development server uses temporary SQLite data, a local identity and disabled delivery. Restarting it resets the data. Use fictional records for testing.
 
-## Deployment
+```sh
+corepack pnpm test:achieva
+corepack pnpm build
+```
 
-Netlify builds the dashboard with the command in `netlify.toml` and publishes `artifacts/achieva-student/dist/public`. All routes fall back to `index.html` so client-side routes such as `/login` and `/advisor` work on reload.
+The full build checks types and bundles the app. For a focused release build, run `corepack pnpm build:sites`. The Vite app lives in `artifacts/achieva-student`. The Worker in its `server` folder serves the app and validates workspace changes. The release artifact is `dist/server/index.js`. The Sites checkout supplies its own hosting manifest with D1 binding `DB`. Generate schema changes via `corepack pnpm db:generate` and include the root `drizzle` migrations when packaging. The Worker relies on authenticated Sites identity headers. Keep this deployment owner-only.
+
+The original imported ZIP, old static-host configuration, API scaffold and mockup sandbox are retained for reference. The private app requires its Worker and database.

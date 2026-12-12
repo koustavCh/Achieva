@@ -1,0 +1,157 @@
+import { calculateRisks } from '../src/academic/risk'
+import type { Data, Mail, Student, Task } from '../src/academic/types'
+import { Problem, validEmail } from './validation'
+
+export type Provider = { RESEND_API_KEY?: string; ALERT_FROM?: string }
+
+export function configured(env: Provider) {
+  const from = env.ALERT_FROM?.trim() ?? ''
+  const sender = from.match(/^[^<>\r\n]*<([^<>]+)>$/)?.[1] ?? from
+  return !!env.RESEND_API_KEY?.trim() && validEmail(sender)
+}
+
+// Never send to the sample roster, even if its display name or email was edited.
+function allowed(s: Student) {
+  const domain = s.email.split('@')[1].toLowerCase()
+  return (
+    s.emailOptIn &&
+    !s.demo &&
+    !/^st-\d+$/.test(s.id) &&
+    !/(^|\.)(example\.(com|net|org|edu)|university\.edu|test|invalid|example|localhost)$/.test(domain)
+  )
+}
+
+function message(s: Student, t: Task) {
+  const subject = 'Achieva study check-in'
+  const due = new Date(t.due).toUTCString().replace(' GMT', ' UTC')
+  const body = [
+    'A study check-in was triggered for an open task on your schedule.',
+    'Task type: ' + t.kind + '\nDue: ' + due,
+    'Consider setting aside some time to review the material or contacting your instructor for support.',
+    'This reminder uses an illustrative model. It does not affect your grade.',
+    'To stop receiving these reminders, contact your instructor.',
+  ].join('\n\n')
+  return { to: s.email, subject, body }
+}
+
+type PendingMail = Mail & { reservedAt?: number }
+
+function logEntry(s: Student, t: Task, now: number): Mail {
+  return {
+    id: crypto.randomUUID(),
+    taskId: t.id,
+    studentId: s.id,
+    ...message(s, t),
+    createdAt: new Date(now).toISOString(),
+    status: 'preview',
+  }
+}
+
+const pair = ({ studentId, taskId }: { studentId: string; taskId: string }) =>
+  JSON.stringify([studentId, taskId])
+
+// Reconcile messages on the server. A client cannot supply the email body, URL or status.
+// Retain provider receipts across risk crossings, but drop obsolete unsent previews.
+export function reconcile(
+  data: Data,
+  previous: Mail[],
+  live: boolean,
+  retry?: string,
+  now = Date.now(),
+) {
+  const students = new Map(data.students.map((s) => [s.id, s]))
+  const tasks = new Map(data.tasks.map((t) => [t.id, t]))
+  const graded = new Set(data.grades.map(pair))
+  const active = calculateRisks(data, now).filter(
+    (r) =>
+      r.probability >= 0.6 && !graded.has(pair(r)) && !data.completed[r.studentId]?.includes(r.taskId),
+  )
+  const old = new Map(previous.map((m) => [pair(m), m]))
+  const mail: Mail[] = previous.filter((m) => {
+    const task = tasks.get(m.taskId)
+    return m.status === 'sent' && task && students.get(m.studentId)?.courseIds.includes(task.courseId)
+  })
+  let queued = 0
+  for (const risk of active) {
+    const student = students.get(risk.studentId)!
+    const task = tasks.get(risk.taskId)!
+    const prior = old.get(pair(risk))
+    if (prior?.status === 'sent') continue
+    const sameRecipient = prior?.to === student.email
+    const entry: PendingMail = prior && sameRecipient ? { ...prior } : logEntry(student, task, now)
+    if (entry.status === 'preview') Object.assign(entry, message(student, task))
+    const retrying = retry === entry.id && entry.status === 'failed'
+    if (
+      live &&
+      data.emailEnabled &&
+      allowed(student) &&
+      (retry ? retrying : entry.status === 'preview')
+    ) {
+      // Cap one request's delivery work. Explicit retries use the original provider key.
+      if (retrying && now - Date.parse(entry.createdAt) >= 23 * 3600000) {
+        throw new Problem('The safe retry window has ended. Check the provider log before following up.')
+      }
+      if (++queued <= 8) {
+        entry.status = 'queued'
+        entry.reservedAt = now
+        if (!retrying) entry.createdAt = new Date(now).toISOString()
+        delete entry.error
+      } else {
+        entry.status = 'failed'
+        entry.error = 'Sending limit for this update reached. Retry this message individually.'
+      }
+    }
+    mail.push(entry)
+  }
+  if (retry && !mail.some((m) => m.id === retry && m.status === 'queued')) {
+    throw new Problem(
+      'This message is no longer eligible. Check the task, consent and delivery settings.',
+    )
+  }
+  return mail.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+export function recoverInterrupted(mail: PendingMail[]) {
+  for (const m of mail) {
+    if (m.status === 'queued' && Date.now() - (m.reservedAt ?? Date.parse(m.createdAt)) > 90_000) {
+      delete m.reservedAt
+      m.status = 'failed'
+      m.error = 'Delivery confirmation was interrupted. Check the provider log before retrying.'
+    }
+  }
+}
+
+// A provider "sent" receipt means accepted for delivery, not confirmed inbox placement.
+// Never forward a secret on a redirect or expose the provider response to the client.
+export async function deliver(entry: PendingMail, env: Provider) {
+  if (!configured(env) || entry.status !== 'queued') return
+  delete entry.reservedAt
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'achieva/' + entry.id,
+      },
+      body: JSON.stringify({
+        from: env.ALERT_FROM!.trim(),
+        to: [entry.to],
+        subject: entry.subject,
+        text: entry.body,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (response.ok && typeof ((await response.json()) as { id?: string }).id === 'string') {
+      entry.status = 'sent'
+      return
+    }
+    entry.error = response.ok
+      ? 'No delivery receipt was returned. Check the provider log.'
+      : 'The provider rejected the request (HTTP ' + response.status + '). Check your sending settings.'
+  } catch {
+    entry.error = 'Delivery could not be confirmed. Check the provider log before retrying.'
+  }
+  entry.status = 'failed'
+}
