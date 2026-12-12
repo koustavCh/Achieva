@@ -19,6 +19,7 @@ const { validate } = await import('./validation.ts')
 const { deliver, reconcile } = await import('./mail.ts')
 const { isAssigned, rawScore } = await import('../src/academic/types.ts')
 const { calculateRisks } = await import('../src/academic/risk.ts')
+const { alertsFor } = await import('../src/academic/plan-actions.ts')
 hooks.deregister()
 
 function harness(t, live = false) {
@@ -78,6 +79,8 @@ function harness(t, live = false) {
     retry,
     provider,
     env,
+    storedMail: () =>
+      JSON.parse(db.prepare('SELECT mail FROM workspaces WHERE owner_id = ?').get('a').mail),
     fail: () => {
       success = false
     },
@@ -260,6 +263,96 @@ test('failed delivery can retry under the same provider key without sending on r
   assert.equal(provider[0].headers['Idempotency-Key'], provider[1].headers['Idempotency-Key'])
   assert.equal(provider[0].body, provider[1].body)
 })
+
+for (const initialStatus of ['sent', 'failed']) {
+  test(`re-enrollment preserves a ${initialStatus} attempt without automatic redelivery`, async (t) => {
+    const { call, put, retry, provider, fail, succeed, storedMail } = harness(t, true)
+    const data = fixture()
+    data.courses.push({ ...data.courses[0], id: 'other', code: 'B' })
+    data.students[0].courseIds.push('other')
+    data.students[0].emailOptIn = true
+    data.emailEnabled = true
+    if (initialStatus === 'failed') fail()
+    let state = await put({ ...(await call()), data })
+    const original = state.mail[0]
+    assert.equal(original.status, initialStatus)
+    assert.equal(provider.length, 1)
+    succeed()
+
+    state.data.students[0].courseIds = ['other']
+    state.data.grades = []
+    state = await put(state)
+    assert.deepEqual(state.mail, [])
+    assert.deepEqual(await call(), state)
+    assert.equal(storedMail()[0].id, original.id)
+    await call('POST', { id: original.id, version: state.version }, 'a', 422, '/api/retry')
+
+    // An enrollment after the deadline still cannot reveal old task mail.
+    state.data.students[0].courseIds.push('c')
+    state.data.students[0].enrolledAt = { c: '2051-01-01T00:00:00Z' }
+    state = await put(state)
+    assert.deepEqual(state.mail, [])
+    delete state.data.students[0].enrolledAt
+    state = await put(state)
+    state.data.grades = data.grades
+    state = await put(state)
+    assert.deepEqual(state.mail, [original])
+    assert.deepEqual(await call(), state)
+    assert.equal(provider.length, 1)
+    if (initialStatus === 'failed') {
+      state = await retry(state)
+      assert.equal(provider.length, 2)
+      assert.equal(provider[1].headers['Idempotency-Key'], provider[0].headers['Idempotency-Key'])
+      assert.equal(provider[1].body, provider[0].body)
+    }
+    assert.equal(state.mail[0].status, 'sent')
+    state.data.students[0].courseIds = ['other']
+    state.data.grades = []
+    state = await put(state)
+    assert.deepEqual(state.mail, [])
+    if (initialStatus === 'failed') state.data.students = []
+    else state.data.tasks = []
+    state = await put(state)
+    assert.deepEqual(state.mail, [])
+    assert.deepEqual(storedMail(), [])
+  })
+}
+
+for (const kind of ['risk', 'due']) {
+  test(`a changed deadline reopens only that task’s ${kind} alert`, async (t) => {
+    const { call, put, provider } = harness(t, true)
+    const now = Date.parse('2030-01-01T08:00:00Z')
+    t.mock.method(Date, 'now', () => now)
+    const data = fixture()
+    data.tasks[1].due = '2030-01-02T08:00:00Z'
+    data.students[0].emailOptIn = true
+    data.emailEnabled = true
+    if (kind === 'due') data.grades[0].points = 10
+    const other = ['risk:learner:past', 'due:learner:past']
+    data.dismissed = [...other, 'due:learner:new', 'risk:learner:new']
+    let state = await put({ ...(await call()), data })
+    const readAlert = () => {
+      const [item] = alertsFor(state.data, 'learner', calculateRisks(state.data), now)
+      assert.equal(item.type, kind)
+      assert.equal(item.at, state.data.tasks[1].due)
+      return item.read
+    }
+    assert.equal(readAlert(), true)
+    state.data.tasks[1].due = '2030-01-02T03:00:00-05:00'
+    state = await put(state)
+    assert.equal(readAlert(), true)
+    state.data.tasks[1].due = '2030-01-02T10:00:00Z'
+    state.data.tasks[1].title = 'Rescheduled exam'
+    state = await put(state)
+    assert.equal(readAlert(), false)
+    assert.deepEqual(state.data.dismissed, other)
+    assert.deepEqual(await call(), state)
+    state.data.dismissed.push(kind + ':learner:new')
+    state = await put(state)
+    assert.equal(readAlert(), true)
+    assert.equal(provider.length, kind === 'risk' ? 1 : 0)
+  })
+}
 
 for (const last of ['consent', 'delivery']) {
   test(

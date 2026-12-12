@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { MODEL_INFO } from './risk'
+import { signalId, signalLink } from './signal-link'
 import { CourseFilter } from './CourseFilter'
 import { searchKey, studentLabel } from './student-identity'
 import { focusedCourse, includesCourse, matchesStudent, matchesMessage } from './course-scope'
@@ -43,7 +44,7 @@ const keyFor = (risk: Pick<Risk, 'studentId' | 'taskId'>) =>
   JSON.stringify([risk.studentId, risk.taskId])
 const percent = (risk: Risk) => Math.round(100 * risk.probability) + '%'
 
-function useListLimit(...filters: string[]) {
+function useListLimit(...filters: (string | null)[]) {
   const { scope } = useWorkspace()
   const [visible, setVisible] = useState(pageSize)
   const key = JSON.stringify([scope.match, scope.ids, ...filters])
@@ -123,8 +124,8 @@ export function Signals() {
   const [level, setLevel] = useState<string>(
     () => levels.find((v) => v === params.get('level')) || '',
   )
-  const [studentId, setStudentId] = useState(() => (isStudent ? '' : params.get('student') || ''))
-  const [taskId, setTaskId] = useState(() => params.get('task') || '')
+  const [studentId, setStudentId] = useState(() => signalId(params, 'student'))
+  const [taskId, setTaskId] = useState(() => signalId(params, 'task'))
   const [focusId, setFocusId] = useState(() => focusedCourse(scope, params.get('focusCourse')))
   const focus = data.courses.find((c) => c.id === focusedCourse(scope, focusId))
   useEffect(() => {
@@ -168,19 +169,30 @@ export function Signals() {
       return [{ id, risk, who, task, subject, state, grade, search }]
     })
   }, [data, risks, isStudent, student?.id])
-  const chosen = rows.find((r) => r.id === selected)
-  const studentFilter = data.students.find((s) => !isStudent && s.id === studentId)
-  const taskFilter = data.tasks.find(
-    (t) => t.id === taskId && (!isStudent || (student && isAssigned(student, t))),
-  )
+  const {
+    student: studentFilter,
+    task: taskFilter,
+    blocked,
+    outside,
+  } = signalLink(data, scope, studentId, taskId, focus?.id ?? '', isStudent ? student : undefined)
+  const clearLink = (...keys: ('student' | 'task' | 'focusCourse')[]) => {
+    const url = new URL(window.location.href)
+    for (const key of keys) {
+      url.searchParams.delete(key)
+      if (key === 'student') setStudentId(null)
+      else if (key === 'task') setTaskId(null)
+      else setFocusId('')
+    }
+    window.history.replaceState(window.history.state, '', url)
+  }
   const needle = searchKey(query)
   const filtered = rows.filter(
     (row) =>
       includesCourse(scope, row.subject.id) &&
       (!focus || row.subject.id === focus.id) &&
       matchesStudent(scope, row.who) &&
-      (!studentFilter || row.who.id === studentFilter.id) &&
-      (!taskFilter || row.task.id === taskFilter.id) &&
+      (studentId === null || row.who.id === studentId) &&
+      (taskId === null || row.task.id === taskId) &&
       (status === 'All' || status === row.state) &&
       (!kind || row.task.kind === kind) &&
       row.search.includes(needle),
@@ -197,13 +209,12 @@ export function Signals() {
         a.who.name.localeCompare(b.who.name)
       )
     })
+  const chosen = matching.find((r) => r.id === selected)
   const shown = matching.slice(0, visible).map((r) => ({ ...r, label: personLabel(r.who) }))
   const reset = () => {
     setCourseId('all')
     setStatus('All')
-    setTaskId('')
-    setFocusId('')
-    setStudentId('')
+    clearLink('student', 'task', 'focusCourse')
     setKind('')
     setLevel('')
     setQuery('')
@@ -217,6 +228,76 @@ export function Signals() {
     taskFilter ||
     status !== 'All'
   )
+  const filters = (
+    <div className="sgFilters">
+      <SearchBox
+        label={isStudent ? 'Search tasks' : 'Search students or tasks'}
+        value={query}
+        change={setQuery}
+      />
+      <CourseFilter className="sgCourseFilter" />
+      <select aria-label="Task type" value={kind} onChange={(e) => setKind(e.target.value)}>
+        <option value="">All task types</option>
+        {kinds.map((k) => (
+          <option key={k}>{k}</option>
+        ))}
+      </select>
+      <select aria-label="Task status" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <option value="Open">Open tasks</option>
+        <option value="Completed">Completed</option>
+        <option value="Graded">Graded</option>
+        <option value="All">All tasks</option>
+      </select>
+    </div>
+  )
+  if (blocked) {
+    const isPerson = blocked === 'student'
+    return (
+      <div className="sgPage">
+        <div className="pageHead">
+          <h1>Risk signals</h1>
+        </div>
+        <section className="panel sgPanel">
+          {outside && filters}
+          <div className="sgEmpty sgUnavailable" role="alert">
+            <Inbox size={26} aria-hidden />
+            <h2>{isPerson ? 'Student unavailable' : 'Task unavailable'}</h2>
+            <span>
+              {outside
+                ? 'The selected courses or course focus exclude this ' + blocked + '.'
+                : isPerson
+                  ? 'This student link is invalid or the student is no longer available in this view.'
+                  : 'This task link is invalid, the task was removed, or it is unavailable for this student.'}
+            </span>
+            <div className="actions">
+              {outside ? (
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    clearLink('focusCourse')
+                    setCourseId('all')
+                  }}
+                >
+                  Clear course filters
+                </button>
+              ) : isPerson && !isStudent ? (
+                <button className="btn primary" onClick={() => navigate('/students')}>
+                  View students
+                </button>
+              ) : (
+                <button className="btn primary" onClick={() => navigate('/')}>
+                  Overview
+                </button>
+              )}
+              <button className="btn" onClick={() => clearLink(blocked)}>
+                {isPerson ? 'Clear student filter' : 'Clear task filter'}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
+  }
   return (
     <div className="sgPage">
       <div className="pageHead">
@@ -229,46 +310,23 @@ export function Signals() {
         </button>
       </div>
       <section className="panel sgPanel">
-        <div className="sgFilters">
-          <SearchBox
-            label={isStudent ? 'Search tasks' : 'Search students or tasks'}
-            value={query}
-            change={setQuery}
-          />
-          <CourseFilter className="sgCourseFilter" />
-          <select aria-label="Task type" value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="">All task types</option>
-            {kinds.map((k) => (
-              <option key={k}>{k}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Task status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="Open">Open tasks</option>
-            <option value="Completed">Completed</option>
-            <option value="Graded">Graded</option>
-            <option value="All">All tasks</option>
-          </select>
-        </div>
+        {filters}
         {(studentFilter || taskFilter || focus) && (
           <div className="sgChips">
             {focus && (
-              <button onClick={() => setFocusId('')}>
+              <button onClick={() => clearLink('focusCourse')}>
                 {focus.code}
                 <X size={14} aria-label="Remove course focus" />
               </button>
             )}
             {studentFilter && (
-              <button onClick={() => setStudentId('')}>
+              <button onClick={() => clearLink('student')}>
                 {personLabel(studentFilter)}
                 <X size={14} aria-label="Remove student filter" />
               </button>
             )}
             {taskFilter && (
-              <button onClick={() => setTaskId('')}>
+              <button onClick={() => clearLink('task')}>
                 {taskFilter.title}
                 <X size={14} aria-label="Remove task filter" />
               </button>

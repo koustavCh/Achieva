@@ -1,6 +1,6 @@
 import { seedData } from '../src/academic/seed'
 import type { Data, Mail, State } from '../src/academic/types'
-import { configured, deliver, reconcile, recoverInterrupted, type Provider } from './mail'
+import { configured, deliver, reconcile, recoverInterrupted, visibleMail, type Provider } from './mail'
 import { object, Problem, validate } from './validation'
 
 interface Statement {
@@ -14,6 +14,23 @@ type Snapshot = Pick<State, 'data' | 'mail' | 'version'>
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const conflict = 'This workspace changed. Refresh the page and try again.'
 const maxBytes = 1500000
+
+// Risk and due notifications refer to a particular deadline. A read receipt
+// from an earlier schedule must not silence the revised deadline.
+function reopenRescheduledAlerts(before: Data, after: Data) {
+  if (!after.dismissed.length) return
+  const previous = new Map(before.tasks.map((task) => [task.id, Date.parse(task.due)]))
+  const dismissed = new Set(after.dismissed)
+  for (const task of after.tasks) {
+    const prior = previous.get(task.id)
+    if (prior === undefined || prior === Date.parse(task.due)) continue
+    for (const student of after.students) {
+      dismissed.delete('due:' + student.id + ':' + task.id)
+      dismissed.delete('risk:' + student.id + ':' + task.id)
+    }
+  }
+  after.dismissed = after.dismissed.filter((key) => dismissed.has(key))
+}
 
 async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
   const query = () =>
@@ -102,6 +119,7 @@ export async function handleApi(
         if (typeof body.id !== 'string' || !body.id.trim()) throw new Problem('Missing message ID.', 400)
       } else {
         validate(body.data, state.data)
+        reopenRescheduledAlerts(state.data, body.data)
         state.data = body.data
         if (!emailConfigured && state.data.emailEnabled) {
           throw new Problem('Configure the email provider before enabling live delivery.')
@@ -121,7 +139,10 @@ export async function handleApi(
         await write(env, userId, state)
       }
     }
-    return Response.json({ ...state, emailConfigured, ownerName } satisfies State, { headers })
+    return Response.json(
+      { ...state, mail: visibleMail(state.mail), emailConfigured, ownerName } satisfies State,
+      { headers },
+    )
   } catch (error) {
     const known = error instanceof Problem
     return Response.json(

@@ -1,6 +1,6 @@
 import { searchKey } from './student-identity.ts'
 import { includesCourse, matchesStudent, type CourseScope } from './course-scope.ts'
-import { isAssigned, rawScore, type Data, type Risk, type Student } from './types.ts'
+import { isAssigned, rawMeanGrade, rawScore, type Data, type Risk, type Student } from './types.ts'
 
 export type SortField = 'name' | 'year' | 'average' | 'risk' | 'courses' | 'ungraded'
 export type SortLevel = { field: SortField; direction: 'asc' | 'desc' }
@@ -103,7 +103,7 @@ export function rosterRows(
       const probability = forecasts?.get(task.id)?.probability
       if (probability !== undefined && (risk === null || probability > risk)) risk = probability
     }
-    const mean = values.length ? values.reduce((sum, n) => sum + n, 0) / values.length : null
+    const mean = rawMeanGrade(values)
     rows.push({ s, values, byCourse, mean, risk, ungraded, courseCount: s.courseIds.length })
   }
   return rows.sort((a, b) => compare(a, b, levels))

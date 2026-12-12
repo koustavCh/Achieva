@@ -26,6 +26,7 @@ import {
   dateLabel,
   isAssigned,
   rawScore,
+  score,
   type Course,
   type Data,
   type Plan,
@@ -35,7 +36,6 @@ import './courses.css'
 
 const dayKey = (d: Date) => format(d, 'yyyy-MM-dd')
 const monday = (offset: number) => addDays(startOfWeek(new Date(), { weekStartsOn: 1 }), offset * 7)
-const fmt = (v: number) => Number(v.toFixed(1))
 const hours = (plans: Plan[]) => plans.reduce((sum, p) => sum + p.minutes, 0) / 60
 const timeLabel = (hours: number) => {
   const mins = Math.round(hours * 60)
@@ -401,7 +401,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                       </button>
                     ) : marks.length ? (
                       <div className="acEnd">
-                        <strong>{fmt(marks[0].pct)}%</strong>
+                        <strong>{score(marks[0], t)}%</strong>
                         <span className="acSmall">
                           {marks[0].points} / {t.maxPoints}
                         </span>

@@ -52,6 +52,15 @@ export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
   }
 }
 
+// Only offer choices which can complete at least one pair in the current scope.
+// Keep the roster/task order intact, including selections spanning courses.
+export function eligibleGradeChoices(students: Student[], tasks: Task[]) {
+  return {
+    students: students.filter((s) => tasks.some((t) => isAssigned(s, t))),
+    tasks: tasks.filter((t) => students.some((s) => isAssigned(s, t))),
+  }
+}
+
 export const gradeKey = (g: Pick<Grade, 'studentId' | 'taskId'>) =>
   JSON.stringify([g.studentId, g.taskId])
 export function gradeRows(

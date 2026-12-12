@@ -1,3 +1,4 @@
+import { taskQualifier } from './task-details'
 import { useState, useMemo, useEffect } from 'react'
 import {
   Activity,
@@ -13,12 +14,20 @@ import {
   BookCheck,
   ChevronRight,
 } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { CourseFilter } from './CourseFilter'
 import { searchKey, studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
 import { setPlanDone } from './plan-actions'
-import { percentShares, upcomingTasks } from './overview-data'
+import { gradeEntryHint, percentShares, upcomingTasks } from './overview-data'
 import {
   averageGrade,
   meanGrade,
@@ -51,7 +60,8 @@ function useOverview() {
     )
     const people = new Set(list.map((s) => s.id))
     const tasks = data.tasks.filter(
-      (t) => includesCourse(scope, t.courseId) && (!personal || (!!student && isAssigned(student, t))),
+      (t) =>
+        includesCourse(scope, t.courseId) && (!personal || (!!student && isAssigned(student, t))),
     )
     const byId = new Map(tasks.map((t) => [t.id, t]))
     const grades = data.grades
@@ -81,7 +91,7 @@ function useOverview() {
   }, [data, student, view, scope, risks])
 }
 function AddMenu() {
-  const { navigate, view } = useWorkspace()
+  const { navigate, view, data, scope } = useWorkspace()
   const [visible, show] = useState(false)
   useEffect(() => {
     const outside = (e: Event) => {
@@ -105,6 +115,7 @@ function AddMenu() {
         Study plan
       </button>
     )
+  const gradeHint = visible ? gradeEntryHint(data.students, data.tasks, scope) : ''
   return (
     <div className="quickAdd">
       <button className="btn primary" aria-expanded={visible} onClick={() => show(!visible)}>
@@ -118,10 +129,19 @@ function AddMenu() {
             <Users />
             Student
           </button>
-          <button onClick={() => navigate('/gradebook?grade=1')}>
+          <button
+            disabled={!!gradeHint}
+            aria-describedby={gradeHint ? 'grade-entry-hint' : undefined}
+            onClick={() => navigate('/gradebook?grade=1')}
+          >
             <BookCheck />
             Grade
           </button>
+          {gradeHint && (
+            <div className="dropCaption" id="grade-entry-hint">
+              {gradeHint}
+            </div>
+          )}
           <button onClick={() => navigate('/gradebook?new=1')}>
             <ClipboardList />
             Task
@@ -148,7 +168,10 @@ function Metric({
 }) {
   const { navigate } = useWorkspace()
   return (
-    <button className={'acMetric ' + tone} onClick={typeof to === 'function' ? to : () => navigate(to)}>
+    <button
+      className={'acMetric ' + tone}
+      onClick={typeof to === 'function' ? to : () => navigate(to)}
+    >
       <span className="acMetricLabel">{label}</span>
       <span className="acMetricIcon">
         <Icon strokeWidth={1.9} size={21} />
@@ -178,7 +201,9 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
       return { name: stamp(last), Quizzes: mean('Quiz'), Assignments: mean('Assignment') }
     })
   }, [weeks, grades])
-  const marks = series.flatMap((s) => [s.Quizzes, s.Assignments]).filter((v): v is number => v !== null)
+  const marks = series
+    .flatMap((s) => [s.Quizzes, s.Assignments])
+    .filter((v): v is number => v !== null)
   const low = Math.min(60, Math.max(0, Math.floor((Math.min(...marks) - 2) / 10) * 10))
   const ticks = Array.from({ length: 1 + (100 - low) / 10 }, (_, i) => low + i * 10)
   return (
@@ -274,7 +299,10 @@ function RiskChart({ open }: { open: Risk[] }) {
   const { navigate } = useWorkspace()
   const [info, setInfo] = useState(false),
     [focus, setFocus] = useState('')
-  const parts = levels.map((level) => ({ level, count: open.filter((r) => r.level === level).length }))
+  const parts = levels.map((level) => ({
+    level,
+    count: open.filter((r) => r.level === level).length,
+  }))
   const shares = percentShares(parts.map((p) => p.count))
   let offset = 0
   return (
@@ -351,12 +379,12 @@ function RiskChart({ open }: { open: Risk[] }) {
           <div className="acSettings">
             <p>{MODEL_INFO}</p>
             <p>
-              Each estimate represents one student and one open task. An overdue task still counts until
-              it is completed or graded. The upcoming list counts each future task once.
+              Each estimate represents one student and one open task. An overdue task still counts
+              until it is completed or graded. The upcoming list counts each future task once.
             </p>
             <p>
-              Low is under 30%, moderate is 30% to under 60%, and high is 60% or more. Use estimates as
-              prompts for a conversation.
+              Low is under 30%, moderate is 30% to under 60%, and high is 60% or more. Use estimates
+              as prompts for a conversation.
             </p>
             <div className="actions">
               <button className="btn" onClick={() => setInfo(false)}>
@@ -374,7 +402,12 @@ function Identity({ s, index }: { s: Student; index: number }) {
   return (
     <span
       className="acPerson"
-      style={{ maxWidth: '17rem', textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+      style={{
+        maxWidth: '17rem',
+        textAlign: 'left',
+        whiteSpace: 'normal',
+        overflowWrap: 'anywhere',
+      }}
     >
       <span aria-hidden="true" style={{ background: tones[index % tones.length], flexShrink: 0 }}>
         {s.name
@@ -419,14 +452,18 @@ function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boole
           <b>{t.title}</b>
           <span>
             {data.courses.find((c) => c.id === t.courseId)?.code} · {t.kind} ·{' '}
-            {expanded &&
-              due.toLocaleDateString('en-US', {
-                weekday: 'short',
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              }) + ' · '}
-            {due.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+            {taskQualifier(t, data.tasks, '') || (
+              <>
+                {expanded &&
+                  due.toLocaleDateString('en-US', {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  }) + ' · '}
+                {due.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+              </>
+            )}
           </span>
         </span>
         <ChevronRight size={16} />
@@ -462,7 +499,8 @@ function UpcomingList({
   thisWeek: number
   onClose: () => void
 }) {
-  const title = courses.length > 1 ? 'Upcoming tasks · ' + courses.length + ' courses' : 'Upcoming tasks'
+  const title =
+    courses.length > 1 ? 'Upcoming tasks · ' + courses.length + ' courses' : 'Upcoming tasks'
   const courseLabel =
     courses.length === 1
       ? courses[0].code + ' · ' + courses[0].name
@@ -500,7 +538,8 @@ export function Overview() {
   if (scope.ids.length === 2)
     enrollmentDetail = scope.match === 'all' ? 'In both courses' : 'In one or both courses'
   else if (scope.ids.length > 2)
-    enrollmentDetail = (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
+    enrollmentDetail =
+      (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
   const watched = [...priority.values()].filter((r) => r.level !== 'Low').slice(0, 5)
   const plans = data.plans
     .filter(
@@ -663,7 +702,9 @@ export function Overview() {
                           <td>
                             {averageGrade(
                               grades
-                                .filter((g) => g.studentId === s.id && g.task.courseId === t.courseId)
+                                .filter(
+                                  (g) => g.studentId === s.id && g.task.courseId === t.courseId,
+                                )
                                 .map((g) => g.pct),
                             )}
                           </td>

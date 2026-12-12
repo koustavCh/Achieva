@@ -122,14 +122,37 @@ export function isAssigned(student: Student, task: Task): boolean {
   return start === undefined || Date.parse(task.due) >= Date.parse(start)
 }
 
-// Aggregate exact percentages and round only for display.
+// Keep the full percentages for ranking and aggregation.
 export const rawScore = (g: Grade, t: Task) => (g.points / t.maxPoints) * 100
-export const score = (g: Grade, t: Task) => Math.round(rawScore(g, t) * 10) / 10
+export const score = (g: Grade, t: Task) => roundGrade(rawScore(g, t))
+
+// Round half up for display. The division and scaling in rawScore can place
+// an exact midpoint a few floating-point steps below its decimal value.
+function roundGrade(value: number) {
+  const tenths = value * 10
+  const tolerance = 3 * Number.EPSILON * tenths
+  return Math.round(tenths + tolerance) / 10
+}
+
+export function rawMeanGrade(scores: readonly number[]) {
+  if (!scores.length) return null
+  if (scores.length === 1) return scores[0]
+  // A canonical order makes the result independent of the table's sort.
+  // Kahan summation carries each addition's lost precision into the next.
+  let sum = 0
+  let error = 0
+  for (const value of [...scores].sort((a, b) => a - b)) {
+    const corrected = value - error
+    const next = sum + corrected
+    error = next - sum - corrected
+    sum = next
+  }
+  return sum / scores.length
+}
 
 export function meanGrade(scores: readonly number[]) {
-  if (!scores.length) return null
-  const mean = scores.reduce((sum, value) => sum + value, 0) / scores.length
-  return Math.round(mean * 10) / 10
+  const mean = rawMeanGrade(scores)
+  return mean === null ? null : roundGrade(mean)
 }
 
 export function averageGrade(scores: readonly number[]) {

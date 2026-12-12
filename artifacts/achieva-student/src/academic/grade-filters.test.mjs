@@ -2,7 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { unrestricted } from './course-scope.ts'
 import { gradeChoice, gradeIds, readGradeLink, writeGradeLink } from './gradebook-link.ts'
-import { deadline, gradeKey, gradeRows, gradeScope, readStatuses } from './grade-filters.ts'
+import {
+  eligibleGradeChoices,
+  deadline,
+  gradeKey,
+  gradeRows,
+  gradeScope,
+  readStatuses,
+} from './grade-filters.ts'
 
 const read = (query, state) => readGradeLink(new URLSearchParams(query), state)
 const write = (link, state, prior = '') => writeGradeLink(new URLSearchParams(prior), link, state)
@@ -265,4 +272,18 @@ test('deadlines use local midnight across 23-hour and 25-hour days and include t
     if (old === undefined) delete process.env.TZ
     else process.env.TZ = old
   }
+})
+
+test('grade entry only offers students and tasks that can form a valid pair in this scope', () => {
+  const choices = (query) => {
+    const { students, activeTasks } = gradeScope(data, unrestricted, read(query))
+    const valid = eligibleGradeChoices(students, activeTasks)
+    return [ids(valid.students), ids(valid.tasks)]
+  }
+  assert.deepEqual(choices('studentSet=a,b&task=q1'), [['b'], ['q1']])
+  assert.deepEqual(choices('studentSet=b,c&taskSet=lab,exam'), [['c'], ['exam', 'lab']])
+  assert.deepEqual(choices('student=a&task=q1'), [[], []])
+  assert.deepEqual(choices('student=b&task=lab&tasks=1'), [['b'], ['q2', 'q1']])
+  assert.deepEqual(eligibleGradeChoices([], data.tasks), { students: [], tasks: [] })
+  assert.deepEqual(eligibleGradeChoices(data.students, []), { students: [], tasks: [] })
 })

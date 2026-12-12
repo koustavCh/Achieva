@@ -1,3 +1,4 @@
+import { taskDescription } from './academic/task-details'
 import { useEffect, useState, useMemo, useRef } from 'react'
 import {
   BookOpen,
@@ -25,7 +26,14 @@ import {
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
 import { searchKey, studentLabel } from './academic/student-identity'
-import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
+import {
+  isAssigned,
+  type Data,
+  type Task,
+  type State,
+  type View,
+  type Workspace,
+} from './academic/types'
 import {
   includesCourse,
   matchesStudent,
@@ -35,6 +43,7 @@ import {
   type CourseScope,
 } from './academic/course-scope'
 import { calculateRisks } from './academic/risk'
+import { nextWorkspaceTick, previewsMatch, readUpdatedPreviews } from './academic/workspace-clock'
 import { Students, Gradebook } from './academic/Instructor'
 import { Planner, Alerts, unreadAlerts } from './academic/Planner'
 import { Signals, Emails } from './academic/Signals'
@@ -91,7 +100,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   const [popover, setPop] = useState(''),
     [search, setSearch] = useState(''),
     [dialog, setDialog] = useState('')
-  const [now, setNow] = useState(Date.now())
+  const now = Date.now()
   const personal = view === 'student',
     teach = view === 'instructor'
   const name = personal ? student?.name || 'Student' : ownerName || 'Workspace owner'
@@ -142,13 +151,11 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         setDialog('search')
       }
     }
-    const timer = setInterval(() => setNow(Date.now()), 60000)
     document.addEventListener('pointerdown', down)
     window.addEventListener('keydown', key)
     return () => {
       document.removeEventListener('pointerdown', down)
       window.removeEventListener('keydown', key)
-      clearInterval(timer)
     }
   }, [])
   useEffect(() => {
@@ -190,7 +197,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
     }
     go(url)
   }
-  const results =
+  const results: { url: string; label: string; Icon: typeof BookOpen; task?: Task }[] =
     dialog !== 'search'
       ? []
       : [
@@ -215,6 +222,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             .sort((a, b) => b.due.localeCompare(a.due))
             .map((t) => ({
               url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
+              task: t,
               label: t.title + ' · ' + data.courses.find((c) => c.id === t.courseId)?.code,
               Icon: ClipboardList,
             })),
@@ -417,13 +425,19 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             }}
           />
           <div className="findList">
-            {results.map(({ label, url, Icon }) => (
-              <button key={url} onClick={() => openSearchResult(url)}>
-                <Icon />
-                {label}
-                <ChevronRight className="end" />
-              </button>
-            ))}
+            {results.map((result) => {
+              const { label, url, Icon } = result
+              return (
+                <button key={url} onClick={() => openSearchResult(url)}>
+                  <Icon />
+                  <span>
+                    {label}
+                    {result.task && <small>{taskDescription(result.task, data.tasks)}</small>}
+                  </span>
+                  <ChevronRight className="end" />
+                </button>
+              )
+            })}
             {!results.length && <p className="blank">No matching results.</p>}
           </div>
         </Modal>
@@ -501,7 +515,46 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const [clock, tick] = useState(Date.now)
-  const risks = useMemo(() => (state ? calculateRisks(state.data, clock) : []), [state, clock])
+  const risks = useMemo(
+    () => (state ? calculateRisks(state.data, clock) : []),
+    [state?.data, clock],
+  )
+  const previewWarning = useRef(false)
+  useEffect(() => {
+    if (!state) return
+    const refresh = () => tick(Date.now())
+    const next = nextWorkspaceTick(state.data.tasks, clock)
+    const timer = window.setTimeout(refresh, Math.max(1, next - Date.now()))
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [state?.data, clock])
+  useEffect(() => {
+    if (!state || busy || view !== 'instructor') return
+    if (previewsMatch(state.data, risks, state.mail)) {
+      previewWarning.current = false
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    void readUpdatedPreviews(state, risks, signal)
+      .then((mail) => {
+        if (signal.aborted || lock.current) return
+        // Never replace an editor's data, or apply the response to a newer save.
+        setState((latest) => (latest === state ? { ...latest, mail } : latest))
+      })
+      .catch((error) => {
+        // A later clock tick or returning to the tab will retry without a save.
+        if (signal.aborted || lock.current || previewWarning.current) return
+        previewWarning.current = true
+        setToast(error instanceof Error ? error.message : 'Could not refresh risk email previews.')
+      })
+    return () => controller.abort()
+  }, [state, busy, risks, view])
   // Once selected, a missing ID must never resolve to an unrelated student's records.
   const student = state?.data.students.find((s) => s.id === activeId)
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
@@ -550,6 +603,7 @@ export default function App() {
         setActive(first)
       }
       setState(loaded)
+      tick(Date.now())
       setError('')
       return loaded
     } catch (e) {
@@ -564,10 +618,8 @@ export default function App() {
       setVisit((v) => v + 1)
     }
     window.addEventListener('popstate', pop)
-    const timer = setInterval(() => tick(Date.now()), 60000)
     return () => {
       window.removeEventListener('popstate', pop)
-      clearInterval(timer)
     }
   }, [])
   useEffect(() => {
@@ -576,8 +628,11 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [toast])
   function navigate(p: string) {
-    if (p === route && p !== current()) setVisit((v) => v + 1)
-    if (p !== current()) history.pushState({}, '', p)
+    // Opening a task explicitly must also work from a filtered copy of that
+    // same URL. A fresh entry lets Back recover the original work list.
+    const freshTask = p === current() && new URL(p, location.href).searchParams.has('task')
+    if (p === route && (p !== current() || freshTask)) setVisit((v) => v + 1)
+    if (p !== current() || freshTask) history.pushState({}, '', p)
     setRoute(current())
     window.scrollTo(0, 0)
   }

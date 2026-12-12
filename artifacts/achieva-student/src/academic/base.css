@@ -387,6 +387,12 @@ input::placeholder {
   max-height: 55vh;
   margin-top: 12px;
 }
+.findList button small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
 .findList button {
   white-space: normal;
   overflow-wrap: anywhere;

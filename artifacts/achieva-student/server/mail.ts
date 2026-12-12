@@ -1,5 +1,5 @@
 import { calculateRisks } from '../src/academic/risk'
-import type { Data, Mail, Student, Task } from '../src/academic/types'
+import { isAssigned, type Data, type Mail, type Student, type Task } from '../src/academic/types'
 import { Problem, validEmail } from './validation'
 
 export type Provider = { RESEND_API_KEY?: string; ALERT_FROM?: string }
@@ -39,6 +39,13 @@ type PendingMail = Mail & {
   reservedAt?: number
   sendBefore?: number
   retrying?: boolean
+  inactive?: true
+}
+
+// Keep provider history in the existing server-owned outbox. Inactive records
+// are never shown in the workspace, sent automatically or offered for retry.
+export function visibleMail(mail: PendingMail[]): Mail[] {
+  return mail.filter((m) => !m.inactive)
 }
 
 const deadlinePassed = 'The task deadline has passed. Email delivery is closed.'
@@ -81,18 +88,18 @@ export function reconcile(
       r.probability >= 0.6 && !graded.has(pair(r)) && !data.completed[r.studentId]?.includes(r.taskId),
   )
   const old = new Map(previous.map((m) => [pair(m), m]))
-  const mail: Mail[] = previous.filter((m) => {
-    const task = tasks.get(m.taskId)
-    return m.status === 'sent' && task && students.get(m.studentId)?.courseIds.includes(task.courseId)
-  })
+  const mail: PendingMail[] = []
   let queued = 0
   for (const risk of active) {
     const student = students.get(risk.studentId)!
     const task = tasks.get(risk.taskId)!
-    const prior = old.get(pair(risk))
+    const key = pair(risk)
+    const prior = old.get(key)
     if (prior?.status === 'sent') continue
+    old.delete(key)
     const sameRecipient = prior?.to === student.email
     const entry: PendingMail = prior && sameRecipient ? { ...prior } : logEntry(student, task, now)
+    delete entry.inactive
     // Re-evaluate the current deadline on every save and read.
     if (entry.retryBlocked) {
       delete entry.retryBlocked
@@ -141,6 +148,19 @@ export function reconcile(
         entry.error = 'Sending limit for this update reached. Retry this message individually.'
       }
     }
+    mail.push(entry)
+  }
+  // Losing eligibility (e.g. dropping a course) must not erase a receipt
+  // or create a fresh delivery key for an unconfirmed attempt. Deleting
+  // the student or task permanently removes their outbox records.
+  for (const prior of old.values()) {
+    if (prior.status !== 'sent' && prior.status !== 'failed') continue
+    const student = students.get(prior.studentId)
+    const task = tasks.get(prior.taskId)
+    if (!student || !task) continue
+    const entry: PendingMail = { ...prior }
+    if (entry.status === 'sent' && isAssigned(student, task)) delete entry.inactive
+    else entry.inactive = true
     mail.push(entry)
   }
   if (retry && !mail.some((m) => m.id === retry && m.status === 'queued')) {

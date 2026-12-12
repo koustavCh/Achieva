@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { percentShares, upcomingTasks } from './overview-data.ts'
+import { gradeEntryHint, percentShares, upcomingTasks } from './overview-data.ts'
+import { unrestricted } from './course-scope.ts'
 import { averageGrade, meanGrade, rawScore } from './types.ts'
 
 test('risk shares total 100 percent in tenths, even for ties and repeating fractions', () => {
@@ -17,7 +18,7 @@ test('risk shares total 100 percent in tenths, even for ties and repeating fract
     }
   }
 })
-test('upcoming list excludes past deadlines, orders by time and honors individual completion', () => {
+test('upcoming list excludes the cutoff and past deadlines, orders by time and honors completion', () => {
   const now = Date.parse('2026-12-11T15:00:00Z')
   const tasks = [8, 1, -1, 0].map((h) => ({
     id: String(h),
@@ -26,7 +27,7 @@ test('upcoming list excludes past deadlines, orders by time and honors individua
   }))
   assert.deepEqual(
     upcomingTasks(tasks, now).map((t) => t.id),
-    ['0', '1', '8'],
+    ['1', '8'],
   )
   assert.deepEqual(
     upcomingTasks(tasks, now, new Set(['-1', '8'])).map((t) => t.id),
@@ -37,6 +38,24 @@ test('upcoming list excludes past deadlines, orders by time and honors individua
     tasks.map((t) => t.id),
     ['8', '1', '-1', '0'],
   )
+})
+test('the grade shortcut requires an eligible pair within course and enrollment filters', () => {
+  const task = { courseId: 'cs', due: '2027-01-01T00:00:00Z' }
+  const student = { courseIds: ['cs'], enrolledAt: { cs: task.due } }
+  const both = { ids: ['cs', 'bio'], match: 'all' }
+  assert.match(gradeEntryHint([], [task], unrestricted), /student/)
+  assert.match(gradeEntryHint([student], [task], both), /course filter/)
+  assert.match(gradeEntryHint([student], [], unrestricted), /task/)
+  assert.match(
+    gradeEntryHint([student], [{ ...task, due: '2026-12-31T23:59:59Z' }], unrestricted),
+    /task/,
+  )
+  assert.match(
+    gradeEntryHint([{ courseIds: both.ids }], [task], { ids: ['bio'], match: 'any' }),
+    /task/,
+  )
+  assert.equal(gradeEntryHint([student], [task], unrestricted), '')
+  assert.equal(gradeEntryHint([student], [task], { ...both, match: 'any' }), '')
 })
 test('averages retain score precision until final display', () => {
   const results = [

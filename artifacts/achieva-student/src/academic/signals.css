@@ -561,3 +561,12 @@
     margin-left: 0;
   }
 }
+.sgUnavailable h2 {
+  font-size: 1.15rem;
+  color: var(--ink);
+  margin: 0;
+}
+.sgUnavailable .actions {
+  justify-content: center;
+  margin-top: 0.4rem;
+}
