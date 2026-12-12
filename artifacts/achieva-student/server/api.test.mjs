@@ -19,6 +19,9 @@ const { validate } = await import('./validation.ts')
 const { deliver, reconcile } = await import('./mail.ts')
 const { isAssigned, rawScore } = await import('../src/academic/types.ts')
 const { calculateRisks } = await import('../src/academic/risk.ts')
+const { deliveryCounts, retryExpired, deliveryExclusion } =
+  await import('../src/academic/mail-policy.ts')
+const { previewsMatch } = await import('../src/academic/workspace-clock.ts')
 const { alertsFor } = await import('../src/academic/plan-actions.ts')
 hooks.deregister()
 
@@ -532,8 +535,12 @@ test('limit independent deliveries per update and allow a reviewed follow-up for
   state = await put(state)
   assert.equal(provider.length, 8)
   assert.equal(state.mail.filter((m) => m.status === 'sent').length, 8)
-  const last = state.mail.find((m) => m.status === 'failed')
+  const last = state.mail.find((m) => m.status === 'waiting')
   assert.ok(last)
+  assert.equal(last.error, undefined)
+  state = await put(state)
+  assert.equal(provider.length, 8)
+  assert.deepEqual(await call(), state)
   state = await call('POST', { id: last.id, version: state.version }, 'a', 200, '/api/retry')
   assert.equal(provider.length, 9)
   assert.equal(state.mail.filter((m) => m.status === 'sent').length, 9)
@@ -664,4 +671,172 @@ test('earlier malformed addresses allow unrelated saves but cannot enable delive
   after.emailEnabled = true
   assert.doesNotThrow(() => validate(after, before))
   assert.ok(reconcile(after, [], true).every((entry) => entry.status === 'preview'))
+})
+
+test('delivery counts and server eligibility agree for samples, placeholders and opted-in addresses', () => {
+  const data = fixture()
+  const learner = { ...data.students[0], emailOptIn: true }
+  const students = [
+    learner,
+    { ...learner, email: 'sample@EXAMPLE.COM' },
+    { ...learner, email: 'sample@math.university.edu' },
+    { ...learner, email: 'old..address@fixture.school' },
+    { ...learner, id: 'st-12' },
+    { ...learner, demo: true },
+    { ...learner, emailOptIn: false },
+  ]
+  assert.deepEqual(deliveryCounts(students), { optedIn: 6, eligible: 1 })
+  assert.deepEqual(deliveryCounts(students.slice(1)), { optedIn: 5, eligible: 0 })
+  for (const student of students) {
+    const record = {
+      ...data,
+      students: [student],
+      emailEnabled: true,
+      grades: [{ ...data.grades[0], studentId: student.id }],
+    }
+    assert.equal(deliveryExclusion(student) === null, student === learner)
+    const [entry] = reconcile(record, [], true)
+    assert.equal(entry.status, student === learner ? 'queued' : 'preview')
+  }
+})
+
+test('aged overflow waits for review and gets a full retry window starting at its first attempt', async (t) => {
+  const { call, put, provider, fail, succeed } = harness(t, true)
+  const hour = 3_600_000
+  let now = Date.parse('2030-01-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  for (let i = 0; i < 9; i++) {
+    data.tasks.push({ ...data.tasks[1], id: 'exam' + i })
+  }
+  let state = await put({ ...(await call()), data })
+  const createdAt = state.mail[0].createdAt
+  assert.equal(state.mail.length, 10)
+  now += 24 * hour
+  state.data.emailEnabled = true
+  state = await put(state)
+  const waiting = state.mail.filter((m) => m.status === 'waiting')
+  assert.equal(waiting.length, 2)
+  assert.equal(provider.length, 8)
+  assert.equal(waiting[0].createdAt, createdAt)
+  assert.equal(previewsMatch(state.data, calculateRisks(state.data), state.mail), true)
+  assert.deepEqual(await call(), state)
+  now += 24 * hour
+  const send = (entry, status = 200) =>
+    call('POST', { id: entry.id, version: state.version }, 'a', status, '/api/retry')
+  const find = (entry) => state.mail.find((m) => m.id === entry.id)
+  state.data.students[0].emailOptIn = false
+  state = await put(state)
+  await send(waiting[0], 422)
+  state.data.students[0].emailOptIn = true
+  state = await put(state)
+  assert.equal(provider.length, 8)
+  assert.equal(retryExpired(find(waiting[0]), now), false)
+  fail()
+  for (const entry of waiting) {
+    state = await send(entry)
+    assert.equal(find(entry).status, 'failed')
+    assert.equal(find(entry).createdAt, new Date(now).toISOString())
+    assert.equal(find(entry).fromWaiting, undefined)
+  }
+  succeed()
+  now += 23 * hour - 1
+  assert.equal(retryExpired(find(waiting[0]), now), false)
+  state = await send(waiting[0])
+  assert.equal(find(waiting[0]).status, 'sent')
+  assert.equal(provider[8].headers['Idempotency-Key'], provider[10].headers['Idempotency-Key'])
+  assert.equal(provider[8].body, provider[10].body)
+  now++
+  assert.equal(retryExpired(find(waiting[1]), now), true)
+  assert.match((await send(waiting[1], 422)).error, /retry window has ended/)
+  await send(waiting[0], 422)
+  assert.equal(provider.length, 11)
+})
+
+test('only a known V6 batch overflow can be reclaimed after 23 hours', async (t) => {
+  const { env, provider } = harness(t, true)
+  const now = Date.parse('2030-01-01T10:00:00Z')
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.emailEnabled = true
+  data.tasks[1].due = new Date(now + 1000).toISOString()
+  const [preview] = reconcile(data, [], false, undefined, now - 86_400_000)
+  const old = {
+    ...preview,
+    status: 'failed',
+    error: 'Sending limit for this update reached. Retry this message individually.',
+  }
+  const interrupted = {
+    ...old,
+    error: 'Delivery confirmation was interrupted. Check the provider log before retrying.',
+  }
+  assert.throws(() => reconcile(data, [interrupted], true, old.id, now), /retry window has ended/)
+  assert.equal(reconcile(data, [old], false, undefined, now)[0].status, 'waiting')
+  assert.equal(reconcile(data, [old], true, undefined, now)[0].status, 'waiting')
+  const [claim] = reconcile(data, [old], true, old.id, now)
+  assert.equal(claim.status, 'queued')
+  assert.equal(claim.id, old.id)
+  assert.equal(claim.createdAt, new Date(now).toISOString())
+  assert.equal(claim.error, undefined)
+  t.mock.method(Date, 'now', () => now + 1000)
+  await deliver(claim, env)
+  assert.equal(provider.length, 0)
+  assert.equal(claim.status, 'waiting')
+  assert.equal(claim.retryBlocked, true)
+  assert.throws(() => reconcile(data, [claim], true, claim.id), /deadline has passed/)
+})
+
+test('grade entry stores the server estimate once, preserves it through edits and forgets it on deletion', async (t) => {
+  const { call, put, provider } = harness(t)
+  let now = Date.parse('2030-07-01T12:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const forged = { model: 'fake', at: '2001-01-01T00:00:00Z', probability: 0.111 }
+  const data = fixture()
+  const target = { studentId: 'learner', taskId: 'new', points: 95, riskAtEntry: forged }
+  const estimate = (d) => calculateRisks(d, now).find((r) => r.taskId === 'new').probability
+  const prior = estimate(data)
+  data.grades.push(target)
+  let state = await put({ ...(await call()), data })
+  const first = state.data.grades[1].riskAtEntry
+  assert.deepEqual(first, { at: new Date(now).toISOString(), probability: prior, model: 'v7' })
+  assert.equal(state.data.grades[0].riskAtEntry.at, first.at)
+  assert.deepEqual((await call()).data.grades[1].riskAtEntry, first)
+
+  now += 86_400_000
+  state.data.grades[0].points = 10
+  state.data.grades[1] = { ...target, points: 65 }
+  state.data.grades.reverse()
+  state = await put(state)
+  assert.notEqual(estimate(state.data), first.probability)
+  assert.deepEqual(state.data.grades[0].riskAtEntry, first)
+  delete state.data.grades[0].riskAtEntry
+  state = await put(state)
+  assert.deepEqual((await call()).data.grades[0].riskAtEntry, first)
+
+  state.data.grades.shift()
+  state = await put(state)
+  assert.equal((await call()).data.grades.length, 1)
+  const replacement = estimate(state.data)
+  state.data.grades.push({ ...target, riskAtEntry: first })
+  state = await put(state)
+  assert.deepEqual(state.data.grades[1].riskAtEntry, {
+    at: new Date(now).toISOString(),
+    probability: replacement,
+    model: 'v7',
+  })
+  assert.equal(provider.length, 0)
+})
+
+test('legacy grades remain unsnapshotted, even after a client tries to invent their history', async (t) => {
+  const { call, put } = harness(t)
+  const state = await call()
+  assert.ok(state.data.grades.length)
+  assert.ok(state.data.grades.every((g) => !('riskAtEntry' in g)))
+  state.data.grades[0].points = 0
+  state.data.grades[0].riskAtEntry = { at: '2001-01-01T00:00:00Z', model: 'v7', probability: 0.9 }
+  state.data.grades[1].riskAtEntry = 'bogus'
+  const changed = await put(state)
+  assert.ok(changed.data.grades.every((g) => !('riskAtEntry' in g)))
+  assert.deepEqual(changed, await call())
 })

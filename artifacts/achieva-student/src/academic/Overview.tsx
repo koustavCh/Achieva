@@ -39,7 +39,7 @@ import {
   type Task,
   type Student,
 } from './types'
-import { MODEL_INFO } from './risk'
+import { MODEL_INFO, riskPercent } from './risk'
 import { useWorkspace, Modal } from './workspace'
 
 const day = 86400000
@@ -424,7 +424,7 @@ function RiskTag({ r }: { r?: Risk }) {
   return r ? (
     <span className={'acTag ' + r.level}>
       <i />
-      {r.level} · {Math.round(r.probability * 100)}%
+      {r.level} · {riskPercent(r.probability)}
     </span>
   ) : (
     <>—</>

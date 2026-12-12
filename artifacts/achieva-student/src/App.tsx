@@ -111,7 +111,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         ? Number(
             w.mail.some(
               (m) =>
-                (m.status === 'preview' || m.status === 'failed') &&
+                (m.status === 'preview' || m.status === 'waiting' || m.status === 'failed') &&
                 (!w.scope.ids.length ||
                   matchesMessage(
                     w.scope,

@@ -1,3 +1,4 @@
+import { riskPercent } from './risk'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -813,7 +814,7 @@ export function Students() {
                     </td>
                     {showRisk && (
                       <td className="insExtra" data-title="Open risk">
-                        {risk === null ? '—' : Math.round(risk * 100) + '%'}
+                        {risk === null ? '—' : riskPercent(risk)}
                       </td>
                     )}
                     {showUngraded && (

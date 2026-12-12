@@ -1,5 +1,6 @@
 import { seedData } from '../src/academic/seed'
 import type { Data, Mail, State } from '../src/academic/types'
+import { captureGradeRisk } from './grade-risk'
 import { configured, deliver, reconcile, recoverInterrupted, visibleMail, type Provider } from './mail'
 import { object, Problem, validate } from './validation'
 
@@ -115,11 +116,13 @@ export async function handleApi(
       if (body.version !== state.version) throw new Problem(conflict, 409)
       if (state.mail.some((m) => m.status === 'queued'))
         throw new Problem('Email delivery is in progress. Refresh in a moment.', 409)
+      const now = Date.now()
       if (retry) {
         if (typeof body.id !== 'string' || !body.id.trim()) throw new Problem('Missing message ID.', 400)
       } else {
         validate(body.data, state.data)
         reopenRescheduledAlerts(state.data, body.data)
+        captureGradeRisk(state.data, body.data, now)
         state.data = body.data
         if (!emailConfigured && state.data.emailEnabled) {
           throw new Problem('Configure the email provider before enabling live delivery.')
@@ -130,6 +133,7 @@ export async function handleApi(
         state.mail,
         emailConfigured,
         retry ? (body.id as string) : undefined,
+        now,
       )
       // Claim the outbox atomically with the data update. Losing writers never send.
       await write(env, userId, state)

@@ -1,69 +1,137 @@
-import { isAssigned, type Data, type Kind, type Risk, type Task } from './types.ts'
+import { isAssigned, roundGrade, type Data, type Kind, type Risk, type Task } from './types.ts'
 
 export const MODEL_INFO =
-  'This illustrative logistic regression estimates the chance of scoring below 70% on a task. It uses earlier course grades, recent changes, task type and nearby deadlines. It was fitted to synthetic examples and has not been validated on student outcomes.'
+  'This logistic regression estimates the chance of scoring below 70% on a single task. It uses earlier grades in that course, recent changes, task type and nearby open work. It was fitted to synthetic examples and has not been validated on real student outcomes.'
 
-// Offline ridge-logistic fit. Run `node --test risk.test.mjs` to refit and verify.
-// The predictor uses no personal identifiers, other students' grades or global outcomes.
+// Reproducible offline ridge fit. Quiz and Other have the same synthetic offset.
 export const coefficients = {
-  intercept: -0.026614706,
-  shortfall: 1.589196267,
-  drop: 0.478084938,
-  load: 0.237321839,
+  intercept: -0.018361293,
+  shortfall: 1.555670791,
+  drop: 0.459380973,
+  load: 0.228931741,
   kind: {
     Other: 0,
-    Quiz: -0.006936641,
-    Assignment: -0.309911336,
-    Exam: 0.447944764,
-    Project: 0.14470111,
-    Lab: -0.158447481,
+    Quiz: 0,
+    Assignment: -0.274380227,
+    Exam: 0.391979759,
+    Project: 0.125400898,
+    Lab: -0.141179015,
   } satisfies Record<Kind, number>,
 } as const
-
-const THREE_DAYS = 3 * 24 * 60 * 60 * 1000
-const EMPTY = { n: 0, sum: 0, lastSum: 0, lastN: 0, lastTime: 0 }
+export const modelVersion = 'v7'
+const THREE_DAYS = 72 * 60 * 60 * 1000
+const priorWeight = 1
+const priorMean = 80
+const EMPTY = { n: 0, sum: 0, error: 0, lastSum: 0, lastError: 0, lastN: 0, lastTime: 0 }
 type History = typeof EMPTY
 const clip = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
 
-function estimate(studentId: string, task: Task, history: History, nearby: number): Risk {
-  const { n, sum, lastSum, lastN } = history
-  // Half an observation at 80% gently shrinks sparse histories toward the demo baseline.
-  const mean = (sum + 0.5 * 80) / (n + 0.5)
-  // Use whole deadline groups so two grades due together cannot change the trend by reordering.
-  const drop = n > lastN ? (sum - lastSum) / (n - lastN) - lastSum / lastN : 0
-  const b = coefficients
-  const logit =
-    b.intercept +
-    b.shortfall * ((70 - mean) / 10) +
-    b.drop * (clip(drop, -15, 15) / 10) +
-    b.load * Math.min(3, nearby) +
-    b.kind[task.kind]
-  // Match levels, alerts and displayed percentages, and never imply certainty.
-  const probability = clip(Math.round(100 / (1 + Math.exp(-logit))), 1, 99) / 100
-  const level = probability >= 0.6 ? 'High' : probability >= 0.3 ? 'Moderate' : 'Low'
-  const reasons = [
-    n
-      ? `${Math.round(sum / n)}% average across ${n} earlier course grade${n === 1 ? '' : 's'}`
-      : 'No earlier course grades. Using the 80% example baseline.',
-  ]
-  if (n > lastN) {
-    const gap = Math.round(Math.abs(drop))
-    reasons.push(
-      gap
-        ? `Latest result ${gap} point${gap === 1 ? '' : 's'} ${drop > 0 ? 'below' : 'above'} the earlier average`
-        : 'Latest result is close to the earlier average',
-    )
+// Keep both the full course sum and the latest deadline group compensated.
+function record(h: History, when: number, pct: number) {
+  if (when !== h.lastTime) {
+    h.lastTime = when
+    h.lastN = 0
+    h.lastSum = h.lastError = 0
   }
-  reasons.push(`${nearby || 'No'} other deadline${nearby === 1 ? '' : 's'} within three days`)
-  reasons.push(`Task type · ${task.kind}`)
-  return { studentId, taskId: task.id, probability, level, reasons, priorCount: n }
+  const value = pct - h.error,
+    last = pct - h.lastError
+  const sum = h.sum + value,
+    lastSum = h.lastSum + last
+  h.error = sum - h.sum - value
+  h.lastError = lastSum - h.lastSum - last
+  h.sum = sum
+  h.lastSum = lastSum
+  h.n++
+  h.lastN++
 }
 
-/**
- * Score each assigned task, including past tasks due during the student's enrollment.
- * History for task T includes only graded work in its own course due strictly before T
- * and no later than now. Deadline density uses only the schedule, never other outcomes.
- */
+export function riskBand(p: number): Risk['level'] {
+  return p >= 0.6 ? 'High' : p >= 0.3 ? 'Moderate' : 'Low'
+}
+
+// Classify and sort at full precision. Keep formatted values on the correct side
+// of each cutoff even when rounding would put a non-event into a higher band.
+export function riskPercent(p: number) {
+  if (p < 0.01) return '<1%'
+  if (p > 0.99) return '>99%'
+  const shown = roundGrade(100 * p)
+  for (const boundary of [30, 60])
+    if (p < boundary / 100 && shown >= boundary) return '<' + boundary + '%'
+  return shown + '%'
+}
+
+function estimate(studentId: string, task: Task, h: History, nearby: number): Risk {
+  const { n, sum, lastSum, lastN } = h
+  const older = n - lastN
+  const adjusted = (sum + priorWeight * priorMean) / (n + priorWeight)
+  const gap = older ? (sum - lastSum) / older - lastSum / lastN : 0
+  // Each earlier grade can only reduce risk when raised. The trend's derivative
+  // is bounded by drop/(n+1), below the shortfall effect even for large ties.
+  const decline = (clip(gap, -15, 15) * older) / (n + priorWeight)
+  const b = coefficients
+  const combined = adjusted - (b.drop * decline) / b.shortfall
+  // Apply the bound AFTER combining the terms to preserve monotonicity.
+  // Allow one 10-point shortfall unit per actual grade, up to the fit boundary.
+  const floor = Math.max(40, 70 - 10 * n)
+  const effective = clip(combined, floor, 100)
+  const load = Math.min(3, nearby)
+  const gradeTerm = (b.shortfall * (70 - effective)) / 10
+  const loadTerm = b.load * load
+  const kindTerm = b.kind[task.kind]
+  const logit = b.intercept + gradeTerm + loadTerm + kindTerm
+  const probability = 1 / (1 + Math.exp(-logit))
+  const reasons = [
+    n
+      ? roundGrade(sum / n) +
+        '% average across ' +
+        n +
+        ' earlier course grade' +
+        (n === 1 ? '' : 's') +
+        '. Adjusted average ' +
+        roundGrade(adjusted) +
+        '%.'
+      : 'No earlier course grades. The starting average is 80%.',
+    older
+      ? 'The latest deadline group averaged ' +
+        roundGrade(lastSum / lastN) +
+        '%. The earlier average was ' +
+        roundGrade((sum - lastSum) / older) +
+        '%.'
+      : 'Trend starts after two different graded deadlines.',
+    (nearby || 'No') +
+      ' other open ' +
+      (nearby === 1 ? 'task' : 'tasks') +
+      ' within 72 hours' +
+      (nearby > 3 ? ' (three counted)' : '') +
+      '.',
+    'Task type · ' + task.kind,
+  ]
+  return {
+    studentId,
+    taskId: task.id,
+    probability,
+    level: riskBand(probability),
+    priorCount: n,
+    reasons,
+    factors: {
+      adjusted,
+      older,
+      gap,
+      decline,
+      effective,
+      floor,
+      bounded: combined !== effective,
+      load,
+      gradeTerm,
+      loadTerm,
+      kindTerm,
+      logit,
+    },
+  }
+}
+
+/** Course grades use only earlier eligible deadlines. The workload window
+ * includes other open assigned tasks across courses, never the target itself. */
 export function calculateRisks(data: Data, now = Date.now()): Risk[] {
   const timeline = data.tasks
     .map((task) => ({ task, date: Date.parse(task.due) }))
@@ -74,20 +142,23 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
     if (!marks) gradeBook.set(studentId, (marks = new Map()))
     marks.set(taskId, points)
   }
-
   const risks: Risk[] = []
   for (const student of data.students) {
-    // Apply enrollment cutoffs once for prediction targets, grade history and competing deadlines.
-    const schedule = timeline.filter(({ task }) => isAssigned(student, task))
     const grades = gradeBook.get(student.id)
+    const done = new Set(data.completed?.[student.id] ?? [])
+    const schedule = timeline
+      .filter(({ task }) => isAssigned(student, task))
+      .map((t) => ({ ...t, open: Number(!grades?.has(t.task.id) && !done.has(t.task.id)) }))
     const history = new Map<string, History>()
     let left = 0,
       right = 0,
-      graded = 0
-    for (const { task, date } of schedule) {
-      // Sliding window of nearby deadlines across this student's enrolled courses.
-      while (left < schedule.length && schedule[left].date < date - THREE_DAYS) left++
-      while (right < schedule.length && schedule[right].date <= date + THREE_DAYS) right++
+      graded = 0,
+      openCount = 0
+    for (const { task, date, open } of schedule) {
+      while (right < schedule.length && schedule[right].date <= date + THREE_DAYS)
+        openCount += schedule[right++].open
+      while (left < schedule.length && schedule[left].date < date - THREE_DAYS)
+        openCount -= schedule[left++].open
       while (
         graded < schedule.length &&
         schedule[graded].date < date &&
@@ -96,27 +167,11 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
         const { task: past, date: when } = schedule[graded++]
         const points = grades?.get(past.id)
         if (points === undefined || !Number.isFinite(points) || !(past.maxPoints > 0)) continue
-        const pct = clip((100 * points) / past.maxPoints, 0, 100)
         const h = history.get(past.courseId) ?? { ...EMPTY }
-        if (when !== h.lastTime) {
-          h.lastTime = when
-          h.lastSum = 0
-          h.lastN = 0
-        }
-        h.n++
-        h.sum += pct
-        h.lastN++
-        h.lastSum += pct
+        record(h, when, clip((points / past.maxPoints) * 100, 0, 100))
         history.set(past.courseId, h)
       }
-      risks.push(
-        estimate(
-          student.id,
-          task,
-          history.get(task.courseId) ?? EMPTY,
-          Math.max(0, right - left - 1),
-        ),
-      )
+      risks.push(estimate(student.id, task, history.get(task.courseId) ?? EMPTY, openCount - open))
     }
   }
   return risks

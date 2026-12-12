@@ -29,7 +29,12 @@ export type Task = {
   due: string
   maxPoints: number
 }
-export type Grade = { studentId: string; taskId: string; points: number }
+export type Grade = {
+  studentId: string
+  taskId: string
+  points: number
+  riskAtEntry?: { at: string; probability: number; model: string }
+}
 export type Plan = {
   id: string
   studentId: string
@@ -68,6 +73,20 @@ export type Risk = {
   level: 'Low' | 'Moderate' | 'High'
   reasons: string[]
   priorCount: number
+  factors: {
+    adjusted: number
+    older: number
+    gap: number
+    decline: number
+    effective: number
+    floor: number
+    bounded: boolean
+    load: number
+    gradeTerm: number
+    loadTerm: number
+    kindTerm: number
+    logit: number
+  }
 }
 export type Mail = {
   id: string
@@ -76,7 +95,7 @@ export type Mail = {
   to: string
   subject: string
   body: string
-  status: 'preview' | 'sent' | 'failed' | 'queued'
+  status: 'preview' | 'waiting' | 'sent' | 'failed' | 'queued'
   createdAt: string
   error?: string
   retryBlocked?: boolean
@@ -128,7 +147,7 @@ export const score = (g: Grade, t: Task) => roundGrade(rawScore(g, t))
 
 // Round half up for display. The division and scaling in rawScore can place
 // an exact midpoint a few floating-point steps below its decimal value.
-function roundGrade(value: number) {
+export function roundGrade(value: number) {
   const tenths = value * 10
   const tolerance = 3 * Number.EPSILON * tenths
   return Math.round(tenths + tolerance) / 10

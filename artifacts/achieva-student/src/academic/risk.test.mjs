@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { calculateRisks, coefficients } from './risk.ts'
+import { calculateRisks, coefficients, riskBand, riskPercent } from './risk.ts'
 
 // The training examples are synthetic. There are no academic records in this fit.
 // Each design cell below aggregates 27 × 27 fictitious score outcomes.
@@ -18,9 +18,7 @@ function trainingCells() {
               if (center + a + b < 70) below++
             }
           }
-          const flags = ['Quiz', 'Assignment', 'Exam', 'Project', 'Lab'].map((t) =>
-            Number(t === kind),
-          )
+          const flags = ['Assignment', 'Exam', 'Project', 'Lab'].map((t) => Number(t === kind))
           cells.push({ x: [1, (70 - mean) / 10, drop / 10, load, ...flags], y: below / 729 })
         }
       }
@@ -29,7 +27,7 @@ function trainingCells() {
   return cells
 }
 
-// Solve the 9-variable Newton system with partial pivoting.
+// Solve the 8-variable Newton system with partial pivoting.
 function solve(matrix, rhs) {
   const a = matrix.map((row, i) => [...row, rhs[i]])
   const n = a.length
@@ -53,8 +51,8 @@ function solve(matrix, rhs) {
 
 function fit() {
   const rows = trainingCells()
-  const penalty = 0.001 * rows.length
-  const beta = Array(9).fill(0)
+  const penalty = 0.003 * rows.length
+  const beta = Array(8).fill(0)
   for (let iteration = 0; iteration < 40; iteration++) {
     const gradient = beta.map((b, i) => (i ? penalty * b : 0))
     const hessian = beta.map((_, i) => beta.map((_, j) => (i && i === j ? penalty : 0)))
@@ -80,13 +78,13 @@ test('the checked-in parameters reproduce the deterministic regularized logistic
     shortfall,
     drop,
     load,
-    kind.Quiz,
     kind.Assignment,
     kind.Exam,
     kind.Project,
     kind.Lab,
   ])
   assert.equal(kind.Other, 0)
+  assert.equal(kind.Quiz, 0)
 })
 
 const now = Date.parse('2026-09-01T12:00:00Z')
@@ -149,7 +147,8 @@ test('only assigned tasks can be scored, enter grade history or count as nearby 
   )
   assert.equal(riskFor(data).priorCount, 1)
   assert.equal(riskFor(data, 'other').priorCount, 0)
-  assert.ok(riskFor(data).reasons.includes('2 other deadlines within three days'))
+  assert.equal(riskFor(data).factors.load, 1)
+  assert.ok(riskFor(data).reasons.includes('1 other open task within 72 hours.'))
 })
 
 test('enrollment cutoffs apply independently to each course and student, including legacy records', () => {
@@ -182,6 +181,8 @@ test('a forecast excludes grades on the target, its peers, later deadlines, othe
     task('later', -1),
   ]
   const data = sample(tasks, [mark('prior', 90)], [student('s', ['A', 'B']), student('x')])
+  // Hold workload constant when adding grades for the other assigned tasks.
+  data.completed = { s: ['same', 'later', 'B'] }
   const risk = riskFor(data)
   assert.equal(risk.priorCount, 1)
   data.grades.push(
@@ -191,6 +192,8 @@ test('a forecast excludes grades on the target, its peers, later deadlines, othe
     mark('same', 0),
     mark('later', 0),
   )
+  assert.deepEqual(riskFor(data), risk)
+  for (const grade of data.grades.slice(1)) grade.points = 100
   assert.deepEqual(riskFor(data), risk)
 })
 
@@ -213,10 +216,13 @@ test('normalization, grade edits and risk levels agree', () => {
     data.grades = [mark('a', value), mark('b', value)]
     const r = riskFor(data)
     assert.equal(r.level, r.probability >= 0.6 ? 'High' : r.probability >= 0.3 ? 'Moderate' : 'Low')
+    const adjusted = (2 * value + 80) / 3
+    const expected = 1 / (1 + Math.exp(0.018361293 - (1.555670791 * (70 - adjusted)) / 10))
+    assert.ok(Math.abs(r.probability - expected) < 1e-12)
     probabilities.push(r.probability)
   }
   assert.ok(probabilities.every((p, i) => i === 0 || probabilities[i - 1] < p))
-  assert.deepEqual(probabilities, [0.05, 0.3, 0.57, 0.83])
+  assert.deepEqual(probabilities.map(riskBand), ['Low', 'Low', 'Moderate', 'High'])
   data.tasks[0].maxPoints = 20
   data.grades[0].points = 11
   assert.equal(riskFor(data).probability, probabilities[3])
@@ -249,4 +255,104 @@ test('reordering tied deadlines leaves scores unchanged and the calculation pres
   data.tasks.reverse()
   data.grades.reverse()
   assert.deepEqual(calculateRisks(data, now), first)
+})
+
+test('display rounding never moves a probability across an alert threshold', () => {
+  for (const [p, band, display] of [
+    [0.00999, 'Low', '<1%'],
+    [0.01, 'Low', '1%'],
+    [0.29999, 'Low', '<30%'],
+    [0.3, 'Moderate', '30%'],
+    [0.59999, 'Moderate', '<60%'],
+    [0.6, 'High', '60%'],
+    [0.99, 'High', '99%'],
+    [0.99001, 'High', '>99%'],
+  ]) {
+    assert.equal(riskBand(p), band)
+    assert.equal(riskPercent(p), display)
+  }
+})
+
+test('one assumed score at 80 stabilizes sparse histories and a single deadline has no trend', () => {
+  const data = sample([task('a', -1, 'Lab', 'A', 20), task('b', -1), task('target', 2)])
+  const empty = riskFor(data)
+  assert.equal(empty.factors.adjusted, 80)
+  assert.equal(empty.priorCount, 0)
+  data.grades = [mark('a', 16.9)]
+  const one = riskFor(data)
+  assert.equal(one.factors.adjusted, (80 + 84.5) / 2)
+  assert.equal(one.factors.decline, 0)
+  data.grades.push(mark('b', 55.5))
+  const tie = riskFor(data)
+  assert.equal(tie.factors.adjusted, (80 + 84.5 + 55.5) / 3)
+  assert.equal(tie.factors.older, 0)
+  assert.equal(tie.factors.decline, 0)
+})
+
+test('only other open work in the inclusive 72 hour window counts, capped at three', () => {
+  const data = sample(
+    [task('target', 0), task('earlier', -3), task('later', 3, 'Lab', 'B')],
+    [],
+    [student('s', ['A', 'B'])],
+  )
+  assert.equal(riskFor(data).factors.load, 2)
+  data.tasks.push(task('outside', 3 + 1 / DAY), task('before', -3 - 1 / DAY))
+  assert.equal(riskFor(data).factors.load, 2)
+  data.tasks.push(task('same', 0), task('another', 1))
+  assert.equal(riskFor(data).factors.load, 3)
+  data.completed = { s: ['earlier', 'later'] }
+  assert.equal(riskFor(data).factors.load, 2)
+  data.grades = [mark('same', 0)]
+  assert.equal(riskFor(data).factors.load, 1)
+  const open = riskFor(data)
+  data.grades.push(mark('target', 100))
+  assert.deepEqual(riskFor(data), open)
+})
+
+test('raising one earlier score cannot increase risk, even with many tied latest grades', () => {
+  const peers = Array.from({ length: 20 }, (_, i) => task('t' + i, -1))
+  const data = sample(
+    [task('old', -5), ...peers, task('target', 1)],
+    [mark('old', 66), ...peers.map(({ id }) => mark(id, 66))],
+  )
+  const before = riskFor(data)
+  data.grades[0].points = 81
+  const raised = riskFor(data)
+  assert.equal(raised.factors.gap, 15)
+  assert.equal(raised.factors.decline, 15 / 22)
+  assert.ok(raised.probability < before.probability)
+  data.grades[0].points = 100
+  const capped = riskFor(data)
+  assert.equal(capped.factors.decline, raised.factors.decline)
+  assert.ok(capped.probability < raised.probability)
+  data.grades[1].points = 100
+  assert.ok(riskFor(data).probability < capped.probability)
+  for (const grade of data.grades) grade.points = 0
+  const floor = riskFor(data)
+  assert.equal(floor.factors.effective, 40)
+  assert.equal(floor.factors.bounded, true)
+  assert.ok(floor.probability > 0.99 && floor.probability < 1)
+  data.grades[0].points = 15
+  assert.equal(riskFor(data).probability, floor.probability)
+})
+
+test('shortfalls are limited with sparse histories and the guard relaxes after each score', () => {
+  const data = sample([task('target', 1)])
+  for (const [n, floor] of [
+    [1, 60],
+    [2, 50],
+    [3, 40],
+    [4, 40],
+  ]) {
+    data.tasks.push(task('grade' + n, -n))
+    data.grades.push(mark('grade' + n, 0))
+    const r = riskFor(data)
+    assert.equal(r.factors.effective, floor)
+    assert.equal(r.factors.bounded, true)
+    assert.ok(
+      Math.abs(
+        r.probability - 1 / (1 + Math.exp(0.018361293 - (1.555670791 * (70 - floor)) / 10)),
+      ) < 1e-12,
+    )
+  }
 })

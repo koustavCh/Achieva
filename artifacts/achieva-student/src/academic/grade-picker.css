@@ -1,4 +1,4 @@
-.insGradeFilters .gpTrigger {
+:is(.insGradeFilters,.sgRiskFilters) .gpTrigger {
   display: flex;
   container-type: inline-size;
   align-items: center;
@@ -39,7 +39,7 @@
 .gpTrigger svg {
   color: var(--muted);
 }
-.insGradeFilters .gpTrigger:is(:hover, [aria-expanded='true']) {
+:is(.insGradeFilters,.sgRiskFilters) .gpTrigger:is(:hover, [aria-expanded='true']) {
   border-color: #93a5ef;
 }
 .gpMenu {

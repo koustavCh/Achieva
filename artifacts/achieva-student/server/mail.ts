@@ -1,3 +1,4 @@
+import { deliveryExclusion, retryExpired } from '../src/academic/mail-policy'
 import { calculateRisks } from '../src/academic/risk'
 import { isAssigned, type Data, type Mail, type Student, type Task } from '../src/academic/types'
 import { Problem, validEmail } from './validation'
@@ -8,18 +9,6 @@ export function configured(env: Provider) {
   const from = env.ALERT_FROM?.trim() ?? ''
   const sender = from.match(/^[^<>\r\n]*<([^<>]+)>$/)?.[1] ?? from
   return !!env.RESEND_API_KEY?.trim() && validEmail(sender)
-}
-
-// Never send to the sample roster, even if its display name or email was edited.
-function allowed(s: Student) {
-  if (!validEmail(s.email)) return false
-  const domain = s.email.split('@')[1].toLowerCase()
-  return (
-    s.emailOptIn &&
-    !s.demo &&
-    !/^st-\d+$/.test(s.id) &&
-    !/(^|\.)(example\.(com|net|org|edu)|university\.edu|test|invalid|example|localhost)$/.test(domain)
-  )
 }
 
 function message(s: Student, t: Task) {
@@ -39,6 +28,7 @@ type PendingMail = Mail & {
   reservedAt?: number
   sendBefore?: number
   retrying?: boolean
+  fromWaiting?: boolean
   inactive?: true
 }
 
@@ -48,13 +38,18 @@ export function visibleMail(mail: PendingMail[]): Mail[] {
   return mail.filter((m) => !m.inactive)
 }
 
+// V6 wrote this exact server-owned marker only for overflow. An ambiguous
+// failure or interrupted attempt keeps its original retry key and time limit.
+const legacyOverflow = 'Sending limit for this update reached. Retry this message individually.'
 const deadlinePassed = 'The task deadline has passed. Email delivery is closed.'
-const changedTask = 'The task changed after this attempt. Check the provider log before following up.'
+const changedTask =
+  'The task changed after this attempt. Check the provider log before following up.'
 
 function clearReservation(entry: PendingMail) {
   delete entry.reservedAt
   delete entry.sendBefore
   delete entry.retrying
+  delete entry.fromWaiting
 }
 
 function logEntry(s: Student, t: Task, now: number): Mail {
@@ -85,7 +80,9 @@ export function reconcile(
   const graded = new Set(data.grades.map(pair))
   const active = calculateRisks(data, now).filter(
     (r) =>
-      r.probability >= 0.6 && !graded.has(pair(r)) && !data.completed[r.studentId]?.includes(r.taskId),
+      r.level === 'High' &&
+      !graded.has(pair(r)) &&
+      !data.completed[r.studentId]?.includes(r.taskId),
   )
   const old = new Map(previous.map((m) => [pair(m), m]))
   const mail: PendingMail[] = []
@@ -100,12 +97,15 @@ export function reconcile(
     const sameRecipient = prior?.to === student.email
     const entry: PendingMail = prior && sameRecipient ? { ...prior } : logEntry(student, task, now)
     delete entry.inactive
+    if (entry.status === 'failed' && entry.error === legacyOverflow) {
+      entry.status = 'waiting'
+    }
     // Re-evaluate the current deadline on every save and read.
     if (entry.retryBlocked) {
       delete entry.retryBlocked
       delete entry.error
     }
-    if (entry.status === 'preview') {
+    if (entry.status === 'preview' || entry.status === 'waiting') {
       Object.assign(entry, message(student, task))
       delete entry.error
     }
@@ -126,26 +126,30 @@ export function reconcile(
       continue
     }
     const retrying = retry === entry.id && entry.status === 'failed'
+    const fromWaiting = retry === entry.id && entry.status === 'waiting'
     if (
       live &&
       data.emailEnabled &&
-      allowed(student) &&
-      (retry ? retrying : entry.status === 'preview')
+      !deliveryExclusion(student) &&
+      (retry ? retrying || fromWaiting : entry.status === 'preview')
     ) {
       // Cap one request's delivery work. Explicit retries use the original provider key.
-      if (retrying && now - Date.parse(entry.createdAt) >= 23 * 3600000) {
-        throw new Problem('The safe retry window has ended. Check the provider log before following up.')
+      if (retrying && retryExpired(entry, now)) {
+        throw new Problem(
+          'The safe retry window has ended. Check the provider log before following up.',
+        )
       }
       if (++queued <= 8) {
         entry.status = 'queued'
         entry.reservedAt = now
         entry.sendBefore = deadline
         entry.retrying = retrying
+        if (fromWaiting) entry.fromWaiting = true
         if (!retrying) entry.createdAt = new Date(now).toISOString()
         delete entry.error
       } else {
-        entry.status = 'failed'
-        entry.error = 'Sending limit for this update reached. Retry this message individually.'
+        // Hold for explicit review. No delivery claim or retry clock yet.
+        entry.status = 'waiting'
       }
     }
     mail.push(entry)
@@ -154,7 +158,7 @@ export function reconcile(
   // or create a fresh delivery key for an unconfirmed attempt. Deleting
   // the student or task permanently removes their outbox records.
   for (const prior of old.values()) {
-    if (prior.status !== 'sent' && prior.status !== 'failed') continue
+    if (prior.status !== 'sent' && prior.status !== 'failed' && prior.status !== 'waiting') continue
     const student = students.get(prior.studentId)
     const task = tasks.get(prior.taskId)
     if (!student || !task) continue
@@ -186,10 +190,10 @@ export function recoverInterrupted(mail: PendingMail[]) {
 export async function deliver(entry: PendingMail, env: Provider) {
   if (!configured(env) || entry.status !== 'queued') return
   // The database claim can cross the cutoff. Recheck immediately before sending.
-  const { sendBefore, retrying } = entry
+  const { sendBefore, retrying, fromWaiting } = entry
   clearReservation(entry)
   if (sendBefore === undefined || !(sendBefore > Date.now())) {
-    entry.status = retrying ? 'failed' : 'preview'
+    entry.status = retrying ? 'failed' : fromWaiting ? 'waiting' : 'preview'
     entry.retryBlocked = true
     entry.error = deadlinePassed
     return
@@ -217,7 +221,9 @@ export async function deliver(entry: PendingMail, env: Provider) {
     }
     entry.error = response.ok
       ? 'No delivery receipt was returned. Check the provider log.'
-      : 'The provider rejected the request (HTTP ' + response.status + '). Check your sending settings.'
+      : 'The provider rejected the request (HTTP ' +
+        response.status +
+        '). Check your sending settings.'
   } catch {
     entry.error = 'Delivery could not be confirmed. Check the provider log before retrying.'
   }
