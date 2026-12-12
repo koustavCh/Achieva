@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Achieva Student Dashboard"
+description = "A welcoming student workspace for tracking coursework, weekly schedules, study habits, classmates, alerts, and academic progress."
+version = "1.0.0"
+id = "artifacts/achieva-student"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25119
+
+[services.development]
+run = "pnpm --filter @workspace/achieva-student run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/achieva-student", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/achieva-student/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25119"
+BASE_PATH = "/"
