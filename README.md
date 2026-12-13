@@ -16,6 +16,8 @@ The first visit creates four courses and twelve fictional students with sample g
 - **Risk signals** estimates the probability of scoring below 70% per student and task. Select **Details → Show calculation** for a worked explanation. An unrounded probability of at least 60% triggers a High flag. The illustrative logistic regression was fitted to synthetic outcomes. It needs validation against authorized real outcomes before use with students. See the [model and reproducible fit](artifacts/achieva-student/src/academic/risk-model.md).
 - In **Student**, create sessions in **Study planner**, link an optional task and choose a reminder. Use **Alerts** for standalone reminders and risk check-ins. Completing a session from Overview or the planner clears its linked alert. Reopening it restores the reminder. Moving a reminder to Personal or another course detaches it from the plan. Removing a course clears its study circle membership and favorite. A returning student may join again. Times display in the browser's time zone. In-app alerts become visible when the workspace is open or reopened.
 
+In Students and Gradebook, sorting or changing pages keeps your deletion checkmarks. A newer saved workspace clears them, so a changed record cannot inherit a previous selection. Removing students or tasks removes their risk reminder history and delivery receipts. Inbox messages and replies are kept.
+
 If another window saves first, Achieva cancels the stale action, closes the dialog and refreshes the records. Review the changes before trying again. **Clear filters** in Gradebook also resets the course selection.
 
 ## Returning to a record

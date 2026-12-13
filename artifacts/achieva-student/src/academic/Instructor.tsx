@@ -1,4 +1,5 @@
 import { riskPercent } from './risk'
+import { bulkSelection, selectedIds, toggleSelection } from './bulk-selection'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -222,16 +223,12 @@ function usePage<T>(array: T[], key: string, name: 'students' | 'grades' | 'task
   return { rows, nav }
 }
 function useSelection(keys: string[]) {
-  const [selected, set] = useState<Set<string>>(new Set())
+  const { version } = useWorkspace()
+  const [snapshot, set] = useState(() => bulkSelection(version))
+  const selected = selectedIds(snapshot, version)
   const filtered = keys.filter((key) => selected.has(key))
-  const toggle = (key: string) =>
-    set((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  const clear = () => set(new Set())
+  const toggle = (key: string) => set((prev) => toggleSelection(prev, version, key))
+  const clear = () => set(bulkSelection(version))
   const all = keys.length > 0 && filtered.length === keys.length
   return {
     selected: filtered,
@@ -247,7 +244,7 @@ function useSelection(keys: string[]) {
         }}
         checked={all}
         disabled={!keys.length}
-        onChange={() => set(all ? new Set() : new Set(keys))}
+        onChange={() => set(bulkSelection(version, all ? [] : keys))}
       />
     ),
     box: (key: string, label: string) => (
@@ -713,8 +710,8 @@ export function Students() {
           <p>
             This removes the selected students from the entire roster, including active and archived
             course enrollments, {labelCount(n, 'grade')}, study plans and alerts. This also
-            permanently deletes their email history in Achieva, including delivery receipts. This
-            cannot be undone.
+            permanently deletes their risk reminder email history and delivery receipts. Inbox
+            messages and replies are kept. This cannot be undone.
           </p>
         </>
       ),
@@ -1655,8 +1652,8 @@ export function Gradebook() {
             This permanently removes the task for the entire course
             {n > 0 && ' and deletes ' + labelCount(n, 'grade')}
             {hidden > 0 && ', including ' + hidden + ' outside the current filter'}. Linked study
-            plans and alerts will be kept without the task. This permanently deletes the task’s
-            email history in Achieva, including delivery receipts.
+            plans and alerts will be kept without the task. This permanently deletes the task’s risk
+            reminder email history and delivery receipts. Inbox messages and replies are kept.
           </p>
         </>
       ),
