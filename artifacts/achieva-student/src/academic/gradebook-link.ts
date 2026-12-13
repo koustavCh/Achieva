@@ -43,6 +43,16 @@ export function readGradeLink(params: URLSearchParams, overflow?: Overflow): Gra
   }
 }
 
+// A roster link opens exactly one profile. Keep invalid links distinct from a
+// plain visit, including gradebook-style lists and conflicting create actions.
+export function readStudentLink(params: URLSearchParams, students: Student[]) {
+  if (params.has('studentSet')) return null
+  const ids = params.getAll('student')
+  if (!ids.length) return undefined
+  if (ids.length !== 1 || !ids[0] || params.has('new')) return null
+  return students.find((s) => s.id === ids[0]) ?? null
+}
+
 export function writeGradeLink(params: URLSearchParams, link: GradeLink, overflow?: Overflow) {
   const next = new URLSearchParams(params)
   for (const key of [

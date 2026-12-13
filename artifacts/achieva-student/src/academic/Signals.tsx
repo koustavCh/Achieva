@@ -349,6 +349,15 @@ export function Signals() {
     !openFirst ||
     sort !== 'Highest risk'
   )
+  // Keep the same filter row in the same React position while a checkbox
+  // temporarily excludes a linked course, student or task. The picker must
+  // stay open, but no signal rows or actions are available until it matches.
+  const title = (
+    <div>
+      <h1>Risk signals</h1>
+      <p>Estimated chance of scoring below 70% on each task.</p>
+    </div>
+  )
   const filters = (
     <div className="sgFilters sgRiskFilters">
       <SearchBox
@@ -377,13 +386,9 @@ export function Signals() {
   if (unavailable)
     return (
       <div className="sgPage">
-        <div className="pageHead">
-          <h1>Risk signals</h1>
-        </div>
+        <div className="pageHead">{title}</div>
         <section className="panel sgPanel">
-          <div className="sgFilters">
-            <CourseFilter />
-          </div>
+          {filters}
           <div className="sgEmpty sgUnavailable" role="alert">
             <Inbox size={26} aria-hidden />
             <h2>Course focus unavailable</h2>
@@ -402,15 +407,9 @@ export function Signals() {
     const isPerson = blocked === 'student'
     return (
       <div className="sgPage">
-        <div className="pageHead">
-          <h1>Risk signals</h1>
-        </div>
+        <div className="pageHead">{title}</div>
         <section className="panel sgPanel">
-          {outside && (
-            <div className="sgFilters">
-              <CourseFilter />
-            </div>
-          )}
+          {outside && filters}
           <div className="sgEmpty sgUnavailable" role="alert">
             <Inbox size={26} aria-hidden />
             <h2>{isPerson ? 'Student unavailable' : 'Task unavailable'}</h2>
@@ -453,10 +452,7 @@ export function Signals() {
   return (
     <div className="sgPage">
       <div className="pageHead">
-        <div>
-          <h1>Risk signals</h1>
-          <p>Estimated chance of scoring below 70% on each task.</p>
-        </div>
+        {title}
         <button className="btn" onClick={() => setInfo(true)}>
           <Info size={17} /> How it works
         </button>

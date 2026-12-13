@@ -26,7 +26,7 @@ import {
   dateLabel,
   isAssigned,
   rawScore,
-  score,
+  gradePercent,
   type Course,
   type Data,
   type Plan,
@@ -261,16 +261,11 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
     )
   }
   const open = (path: string) => {
-    if (detailScope.ids.length > 1) {
-      if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
-        navigate(
-          path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id),
-        )
-      } else navigate(path)
-      return
-    }
-    setCourseId(course.id)
-    navigate(path)
+    if (detailScope.ids.length <= 1) setCourseId(course.id)
+    // Preserve the target even if Back restores the link with a different shared filter.
+    if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
+      navigate(path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id))
+    } else navigate(path)
   }
   const history = tasks
     .map((t) => ({ task: t, scores: grades.filter((g) => g.taskId === t.id).map((g) => g.pct) }))
@@ -401,7 +396,7 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                       </button>
                     ) : marks.length ? (
                       <div className="acEnd">
-                        <strong>{score(marks[0], t)}%</strong>
+                        <strong>{gradePercent(marks[0], t)}</strong>
                         <span className="acSmall">
                           {marks[0].points} / {t.maxPoints}
                         </span>

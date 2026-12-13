@@ -1,4 +1,12 @@
-import { isAssigned, roundGrade, type Data, type Kind, type Risk, type Task } from './types.ts'
+import {
+  isAssigned,
+  rawScore,
+  roundGrade,
+  type Data,
+  type Kind,
+  type Risk,
+  type Task,
+} from './types.ts'
 
 export const MODEL_INFO =
   'This logistic regression estimates the chance of scoring below 70% on a single task. It uses earlier grades in that course, recent changes, task type and nearby open work. It was fitted to synthetic examples and has not been validated on real student outcomes.'
@@ -168,7 +176,7 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
         const points = grades?.get(past.id)
         if (points === undefined || !Number.isFinite(points) || !(past.maxPoints > 0)) continue
         const h = history.get(past.courseId) ?? { ...EMPTY }
-        record(h, when, clip((points / past.maxPoints) * 100, 0, 100))
+        record(h, when, clip(rawScore({ points }, past), 0, 100))
         history.set(past.courseId, h)
       }
       risks.push(estimate(student.id, task, history.get(task.courseId) ?? EMPTY, openCount - open))

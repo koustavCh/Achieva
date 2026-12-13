@@ -40,7 +40,9 @@ test('restored filters reject invalid or removed courses and exclude unavailable
 test('course drilldown focuses the task list without expanding the selected roster', () => {
   assert.equal(focusedCourse(both, 'a'), 'a')
   assert.equal(focusedCourse(both, 'c'), '')
-  assert.equal(focusedCourse(unrestricted, 'a'), '')
+  assert.equal(focusedCourse(unrestricted, 'a'), 'a')
+  assert.equal(focusedCourse({ ids: ['a'], match: 'any' }, 'a'), 'a')
+  assert.equal(focusedCourse({ ids: ['b'], match: 'any' }, 'a'), '')
   assert.equal(matchesStudent(both, { courseIds: ['a'] }), false)
 })
 test('message filtering and notification counts respect courses and retain personal reminders', () => {

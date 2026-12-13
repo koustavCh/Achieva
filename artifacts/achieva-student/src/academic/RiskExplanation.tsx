@@ -1,5 +1,5 @@
 import { coefficients, modelVersion, riskBand, riskPercent } from './risk'
-import { rawScore, score, type Grade, type Risk, type Task } from './types'
+import { gradePercent, type Grade, type Risk, type Task } from './types'
 
 const display = (x: number) =>
   Number(x.toFixed(4)).toLocaleString('en-US', {
@@ -7,9 +7,7 @@ const display = (x: number) =>
   })
 
 export function earned(grade: Grade, task: Task) {
-  const pct = score(grade, task)
-  const label = pct === 70 && rawScore(grade, task) < 70 ? 'below 70%' : pct + '%'
-  return grade.points + '/' + task.maxPoints + ' (' + label + ')'
+  return grade.points + '/' + task.maxPoints + ' (' + gradePercent(grade, task) + ')'
 }
 
 export function SavedEstimate({ grade }: { grade: Grade }) {

@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync, readdirSync } from 'node:fs'
+import { localDatabase, migrateLocal } from './local-db.mjs'
 import { registerHooks } from 'node:module'
 
 // Match the bundler's extensionless TypeScript resolution without build output.
@@ -27,27 +27,10 @@ hooks.deregister()
 
 function harness(t, live = false) {
   const db = new DatabaseSync(':memory:')
-  const dir = new URL('../../../drizzle/', import.meta.url)
-  for (const file of readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort()) {
-    db.exec(readFileSync(new URL(file, dir), 'utf8'))
-  }
+  migrateLocal(db)
   t.after(() => db.close())
   const env = {
-    DB: {
-      prepare(sql) {
-        const stmt = db.prepare(sql)
-        return {
-          bind(...args) {
-            return {
-              first: async () => stmt.get(...args) ?? null,
-              run: async () => ({ meta: stmt.run(...args) }),
-            }
-          },
-        }
-      },
-    },
+    DB: localDatabase(db),
     ...(live
       ? { RESEND_API_KEY: 'test-fixture', ALERT_FROM: 'Achieva <no-reply@example.com>' }
       : {}),
@@ -82,6 +65,7 @@ function harness(t, live = false) {
     retry,
     provider,
     env,
+    db,
     storedMail: () =>
       JSON.parse(db.prepare('SELECT mail FROM workspaces WHERE owner_id = ?').get('a').mail),
     fail: () => {
@@ -839,4 +823,189 @@ test('legacy grades remain unsnapshotted, even after a client tries to invent th
   const changed = await put(state)
   assert.ok(changed.data.grades.every((g) => !('riskAtEntry' in g)))
   assert.deepEqual(changed, await call())
+})
+
+test('a prior workspace grows beyond 7,000 grades, survives reload, edit, delete and concurrent writers', async (t) => {
+  const { call, put, db, provider } = harness(t)
+  const { workspaceUpdate } = await import('../src/academic/workspace-update.ts')
+  const first = await call()
+  const other = await call('GET', undefined, 'b')
+  const demo = fixture()
+  demo.students = Array.from({ length: 200 }, (_, i) => ({
+    ...demo.students[0],
+    id: crypto.randomUUID(),
+    name: 'Test Student ' + i,
+    email: 'learner' + i + '@example.org',
+    enrolledAt: { c: '2019-01-01T00:00:00Z' },
+  }))
+  demo.tasks = Array.from({ length: 36 }, (_, i) => ({
+    ...demo.tasks[0],
+    id: crypto.randomUUID(),
+    title: 'Quiz ' + i,
+    due: new Date(Date.UTC(2020, 0, i + 1)).toISOString(),
+    maxPoints: 100,
+  }))
+  const all = demo.tasks.flatMap((task) =>
+    demo.students.map((s) => ({ taskId: task.id, studentId: s.id, points: 90 })),
+  )
+  demo.grades = all.slice(0, 6973)
+  let saved = await put({ ...first, data: demo })
+  async function edit(update, max = 4096) {
+    const next = structuredClone(saved.data)
+    update(next)
+    const changes = workspaceUpdate(saved.data, next)
+    const body = { version: saved.version, changes }
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) < max)
+    saved = await call('PUT', body)
+    assert.deepEqual(await call(), saved)
+  }
+  await edit((d) => d.grades.push(all[6973]), 256)
+  assert.equal(saved.data.grades.length, 6974)
+  await edit((d) => d.grades.push(...all.slice(6974, 7000)))
+  assert.equal(saved.data.grades.length, 7000)
+  assert.ok(saved.storage.usedBytes > 1_500_000)
+  await edit((d) => d.grades.push(...all.slice(7000)), 20_000)
+  assert.equal(saved.data.grades.length, 7200)
+  assert.ok(saved.data.grades.every((g) => g.riskAtEntry?.model))
+  const pages = () =>
+    db.prepare('SELECT part,content FROM workspace_parts WHERE owner_id=? ORDER BY part').all('a')
+  assert.ok(pages().length > 1)
+  assert.ok(pages().every((p) => Buffer.byteLength(p.content) < 800_000))
+  const historical = saved.data.grades[0].riskAtEntry
+  const oldPages = pages()
+  await edit((d) => {
+    d.grades[0].points = 80
+  }, 256)
+  assert.deepEqual(saved.data.grades[0].riskAtEntry, historical)
+  assert.deepEqual(pages().slice(1), oldPages.slice(1))
+  const latest = await call()
+  const outcomes = await Promise.all(
+    [50, 60].map(async (points) => {
+      const draft = structuredClone(latest.data)
+      draft.grades[1].points = points
+      const body = JSON.stringify({
+        version: latest.version,
+        changes: workspaceUpdate(latest.data, draft),
+      })
+      const req = new Request('https://test.invalid/api/state', { method: 'PUT', body })
+      const reply = await handleApi(req, { DB: localDatabase(db) }, 'a', 'Owner')
+      return { status: reply.status, data: await reply.json() }
+    }),
+  )
+  assert.deepEqual(outcomes.map((x) => x.status).sort(), [200, 409])
+  saved = outcomes.find((x) => x.status === 200).data
+  assert.deepEqual(await call(), saved)
+  assert.deepEqual(await call('GET', undefined, 'b'), other)
+  assert.equal(provider.length, 0)
+  // Force the final statement to fail after page mutations. Neither the header
+  // nor the modified pages may leak out of the failed transaction.
+  db.exec(
+    "CREATE TRIGGER abort_header BEFORE UPDATE ON workspaces BEGIN SELECT RAISE(ABORT,'rollback test'); END",
+  )
+  const changed = structuredClone(saved.data)
+  changed.grades[0].points = 0
+  const update = { version: saved.version, changes: workspaceUpdate(saved.data, changed) }
+  await call('PUT', update, 'a', 503)
+  assert.deepEqual(await call(), saved)
+  db.exec('DROP TRIGGER abort_header')
+  await edit((d) => {
+    d.grades.shift()
+  })
+  assert.equal(saved.data.grades.length, 7199)
+  await edit((d) => {
+    d.grades = []
+  }, 700_000)
+  assert.equal(saved.data.grades.length, 0)
+  assert.deepEqual(pages(), [])
+  assert.deepEqual(await call('GET', undefined, 'b'), other)
+})
+
+test('versioned changes validate pairs, enrollment and fields before updating anything', async (t) => {
+  const { call, put } = harness(t)
+  const { workspaceUpdate } = await import('../src/academic/workspace-update.ts')
+  const first = await call()
+  const state = await put({ ...first, data: fixture() })
+  const grade = ['learner', 'past', 0]
+  for (const changes of [
+    { fields: {}, grades: [grade, grade] },
+    { fields: {}, grades: [['ghost', 'past', 0]] },
+    { fields: {}, grades: [['learner', 'new', null]] },
+    { fields: {}, grades: [['learner', 'past', 11]] },
+    { fields: { mail: [] }, grades: [] },
+    { fields: { grades: [] }, grades: [] },
+    { fields: { tasks: [] }, grades: [] },
+    { fields: {}, grades: [['learner', 'past', 0, {}]] },
+  ]) {
+    await call('PUT', { version: state.version, changes }, 'a', 422)
+  }
+  assert.deepEqual(await call(), state)
+  const next = structuredClone(state.data)
+  next.grades[0].points = 0
+  next.students[0].name = 'Updated'
+  next.preferences.active = 'yes'
+  next.completed.learner = ['new']
+  next.dismissed = ['risk:learner:new']
+  const updated = await call('PUT', {
+    version: state.version,
+    changes: workspaceUpdate(state.data, next),
+  })
+  assert.deepEqual(updated.data, next)
+  assert.deepEqual(await call(), updated)
+})
+
+test('large Unicode records and paged outbox survive failed delivery, retry and shrinking', async (t) => {
+  const { call, put, fail, succeed, provider, db, retry } = harness(t, true)
+  const data = fixture()
+  data.emailEnabled = true
+  data.students[0].emailOptIn = true
+  const text = '📚分数'
+  data.preferences = Object.fromEntries(
+    Array.from({ length: 175 }, (_, i) => ['setting' + i, text.repeat(850)]),
+  )
+  fail()
+  let state = await put({ ...(await call()), data })
+  assert.equal(state.mail[0].status, 'failed')
+  assert.deepEqual(await call(), state)
+  assert.deepEqual(state.data.preferences, data.preferences)
+  succeed()
+  state = await retry(state)
+  assert.equal(state.mail[0].status, 'sent')
+  assert.deepEqual(await call(), state)
+  assert.equal(provider.length, 2)
+  assert.equal(provider[0].headers['Idempotency-Key'], provider[1].headers['Idempotency-Key'])
+  const small = structuredClone(state)
+  small.data.preferences = {}
+  const shrunk = await put(small)
+  assert.deepEqual(shrunk.mail, state.mail)
+  assert.deepEqual(await call(), shrunk)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM workspace_parts').get().n, 0)
+  assert.equal(provider.length, 2)
+})
+
+test('storage warning threshold and hard limit apply to actual UTF-8 bytes and preserve prior data', async (t) => {
+  const { call, put, provider } = harness(t)
+  const data = fixture()
+  const chunk = '分'.repeat(3600)
+  data.preferences = Object.fromEntries(Array.from({ length: 600 }, (_, i) => ['p' + i, chunk]))
+  let state = await put({ ...(await call()), data })
+  assert.ok(state.storage.usedBytes >= 0.8 * state.storage.maxBytes)
+  assert.equal(state.storage.maxBytes, 8_000_000)
+  assert.deepEqual(await call(), state)
+  // The request alone fits. The server must budget against the merged workspace.
+  const d = structuredClone(data)
+  d.preferences = {}
+  d.plans = Array.from({ length: 3500 }, (_, i) => ({
+    id: 'p' + i,
+    studentId: 'learner',
+    title: '文'.repeat(150),
+    courseId: 'c',
+    start: '2027-01-01T04:00:00Z',
+    minutes: 10,
+    done: false,
+  }))
+  const changes = { fields: { plans: d.plans }, grades: [] }
+  const failed = await call('PUT', { version: state.version, changes }, 'a', 413)
+  assert.match(failed.error, /8 MB/)
+  assert.deepEqual(await call(), state)
+  assert.equal(provider.length, 0)
 })

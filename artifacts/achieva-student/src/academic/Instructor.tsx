@@ -21,21 +21,21 @@ import {
   kinds,
   localInput,
   rawScore,
-  score,
+  gradePercent,
   type Data,
   type Grade,
   type Kind,
   type Student,
   type Task,
 } from './types'
-import { focusedCourse, includesCourse } from './course-scope'
+import { matchesStudent, includesCourse } from './course-scope'
 import { studentLabel } from './student-identity'
 import { normalizedEmail, validEmail, hasEmailConsent } from './student-email'
 import { rosterRows } from './roster'
 import { readSort, StudentSort } from './StudentSort'
 import { CourseFilter } from './CourseFilter'
 import { dropEnrollment } from './enrollment'
-import { readGradeLink, writeGradeLink, gradeChoice } from './gradebook-link'
+import { readGradeLink, readStudentLink, writeGradeLink, gradeChoice } from './gradebook-link'
 import { GradePicker } from './GradePicker'
 import { GradeStatusFilter } from './GradeStatusFilter'
 import {
@@ -47,6 +47,7 @@ import {
 } from './task-details'
 import {
   eligibleGradeChoices,
+  gradeTaskLabels,
   gradeScope,
   gradeRows,
   gradeKey as keyOf,
@@ -70,10 +71,10 @@ const nameParts = (name: string) =>
 const progress = (total: number, recorded: number) =>
   total ? Math.round((recorded / total) * 100) : 0
 
-function useDeepLink(activate: (params: URLSearchParams) => void) {
+function useDeepLink(blocked: boolean, activate: (params: URLSearchParams) => void) {
   const search = window.location.search
   useEffect(() => {
-    if (!search || window.location.search !== search) return
+    if (blocked || !search || window.location.search !== search) return
     const params = query()
     activate(params)
     for (const key of ['new', 'student', 'grade', 'task', 'tasks', 'focusCourse'])
@@ -84,7 +85,7 @@ function useDeepLink(activate: (params: URLSearchParams) => void) {
       '',
       window.location.pathname + (rest ? '?' + rest : '') + window.location.hash,
     )
-  }, [search])
+  }, [search, blocked])
 }
 
 function Finder({
@@ -641,9 +642,11 @@ export function Students() {
   const [edit, setEdit] = useState<Student | 'new'>()
   const [summary, setSummary] = useState<Student>()
   const [confirm, setConfirm] = useState<Confirmation>()
-  useDeepLink((params) => {
+  const linked = readStudentLink(query(), data.students)
+  const blocked = linked === null || (!!linked && !matchesStudent(scope, linked))
+  useDeepLink(blocked, (params) => {
     if (params.has('new') && canEdit) setEdit('new')
-    else setSummary(data.students.find((s) => s.id === params.get('student')))
+    else if (linked) setSummary(linked)
   })
   const selectedCourses = data.courses.filter((c) => scope.ids.includes(c.id))
   const compare = selectedCourses.length > 1
@@ -699,6 +702,36 @@ export function Students() {
     })
   }
   const gradesFor = (s: Student) => navigate('/gradebook?student=' + encodeURIComponent(s.id))
+  if (blocked)
+    return (
+      <div className="insPage">
+        <div className="pageHead">
+          <h1>Students</h1>
+        </div>
+        <section className="panel insPanel" role="alert">
+          <NoRows
+            title="Student unavailable"
+            note={
+              linked
+                ? studentLabel(linked, data.students) + ' is outside the selected courses.'
+                : 'This link is invalid, refers to multiple students or points to a removed student.'
+            }
+          >
+            {linked && (
+              <button className="btn primary" onClick={() => setCourseId('all')}>
+                Clear course filters and open student
+              </button>
+            )}
+            <button
+              className={linked ? 'btn' : 'btn primary'}
+              onClick={() => navigate('/students')}
+            >
+              View students
+            </button>
+          </NoRows>
+        </section>
+      </div>
+    )
   return (
     <div className="insPage">
       <div className="pageHead">
@@ -1280,7 +1313,7 @@ function GradeEditor({
         {task && points !== '' && Number(points) >= 0 && Number(points) <= task.maxPoints && (
           <p className="insHelp">
             Percentage:{' '}
-            <strong>{score({ points: Number(points), studentId, taskId }, task)}%</strong>
+            <strong>{gradePercent({ points: Number(points), studentId, taskId }, task)}</strong>
           </p>
         )}
         {error && (
@@ -1308,7 +1341,7 @@ export function Gradebook() {
   const { data, scope, setCourseId, save, navigate, risks, notify } = useWorkspace()
   const [link, setLink] = useState(() => readGradeLink(query(), history.state?.gradebook?.overflow))
   const { focusCourse: focusId, tab } = link
-  const focus = data.courses.find((c) => c.id === focusedCourse(scope, focusId))
+  const focus = data.courses.find((c) => c.id === focusId)
   function changeLink(patch: Partial<typeof link>) {
     setLink((previous) => ({ ...previous, ...patch }))
   }
@@ -1333,11 +1366,9 @@ export function Gradebook() {
     const gradebook = { overflow, search: gradeSearch, taskSearch, status, order }
     history.replaceState({ ...history.state, gradebook }, '', path)
   }, [link, gradeSearch, taskSearch, status, order])
-  useEffect(() => {
-    if (focusId && !focus) changeLink({ focusCourse: null })
-  }, [focusId, focus])
 
   const {
+    unavailableCourse,
     roster,
     students,
     tasks,
@@ -1351,8 +1382,9 @@ export function Gradebook() {
   const taskFilter = taskIds.length && activeTasks.length === 1 ? activeTasks[0] : undefined
   const missingStudent = studentIds.length > 0 && !students.length
   const missingTask = taskIds.length > 0 && !activeTasks.length
-  const unavailable = missingStudent || missingTask
+  const unavailable = unavailableCourse || missingStudent || missingTask
   const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
+  const taskLabel = useMemo(() => gradeTaskLabels(data), [data.tasks, data.courses])
   const studentOptions = useMemo(
     () => roster.map((s) => ({ id: s.id, name: s.name, detail: s.email })),
     [roster],
@@ -1379,7 +1411,7 @@ export function Gradebook() {
     lockStudent: !!studentFilter,
   })
   const [edit, setEdit] = useState<Task | 'new' | undefined>(() =>
-    query().has('new') ? 'new' : undefined,
+    !unavailable && query().has('new') ? 'new' : undefined,
   )
   const [target, setTarget] = useState<GradeTarget | undefined>(() =>
     !edit && canGrade && query().has('grade') ? defaultTarget() : undefined,
@@ -1585,7 +1617,33 @@ export function Gradebook() {
     })
   }
   let recovery: ReactNode = null
-  if (unavailable) {
+  if (unavailableCourse) {
+    recovery = (
+      <div role="alert">
+        <NoRows
+          title="Course focus unavailable"
+          note={
+            focus
+              ? focus.code +
+                ' is outside the selected courses. Choose which course selection to use.'
+              : 'This course link is invalid or the course has been removed. Remove the focus to use the current course selection.'
+          }
+        >
+          {focus && (
+            <button className="btn primary" onClick={() => setCourseId(focus.id)}>
+              Show {focus.code} only
+            </button>
+          )}
+          <button
+            className={focus ? 'btn' : 'btn primary'}
+            onClick={() => changeLink({ focusCourse: null })}
+          >
+            Remove course focus
+          </button>
+        </NoRows>
+      </div>
+    )
+  } else if (unavailable) {
     const excluded = missingStudent
       ? data.students.find((s) => studentIds.includes(s.id))
       : undefined
@@ -1661,7 +1719,7 @@ export function Gradebook() {
             {studentFilter
               ? (tab === 'tasks' ? 'Showing tasks for ' : 'Showing grades for ') +
                 studentLabel(studentFilter, data.students)
-              : studentIds.length
+              : studentIds.length && !unavailableCourse
                 ? (tab === 'tasks' ? 'Showing tasks for ' : 'Showing grades for ') +
                   labelCount(students.length, 'selected student')
                 : 'Set tasks and record individual scores for each course.'}
@@ -1700,7 +1758,7 @@ export function Gradebook() {
               </button>
             ))}
           </div>
-          {focus && (
+          {focus && !unavailableCourse && (
             <button
               className="insLink"
               onClick={() => changeLink({ focusCourse: null })}
@@ -1794,6 +1852,7 @@ export function Gradebook() {
                       <tbody>
                         {gradePage.rows.map(({ s, t, g, key }) => {
                           const name = studentLabel(s, data.students)
+                          const pairLabel = name + ' · ' + taskLabel(t)
                           const open = () =>
                             setTarget({
                               studentId: s.id,
@@ -1802,16 +1861,11 @@ export function Gradebook() {
                             })
                           return (
                             <tr key={key}>
-                              <td className="insTick">
-                                {g &&
-                                  selection.box(
-                                    key,
-                                    name + ' · ' + t.title + taskQualifier(t, data.tasks),
-                                  )}
-                              </td>
+                              <td className="insTick">{g && selection.box(key, pairLabel)}</td>
                               <td>
                                 <button
                                   className="insLink"
+                                  aria-label={'Filter by ' + pairLabel}
                                   onClick={() => changeLink({ student: s.id })}
                                 >
                                   {name}
@@ -1828,7 +1882,7 @@ export function Gradebook() {
                               <td>{g ? g.points + ' / ' + t.maxPoints : '—'}</td>
                               <td>
                                 {g ? (
-                                  <b>{score(g, t)}%</b>
+                                  <b>{gradePercent(g, t)}</b>
                                 ) : (
                                   <span className="insTag">Ungraded</span>
                                 )}
@@ -1836,27 +1890,12 @@ export function Gradebook() {
                               <td>
                                 {g ? (
                                   <div className="insRow">
-                                    <IconAction
-                                      label={
-                                        'Edit grade for ' +
-                                        name +
-                                        ' · ' +
-                                        t.title +
-                                        taskQualifier(t, data.tasks)
-                                      }
-                                      action={open}
-                                    >
+                                    <IconAction label={'Edit grade for ' + pairLabel} action={open}>
                                       <Pencil size={16} />
                                     </IconAction>
                                     <IconAction
                                       danger
-                                      label={
-                                        'Delete grade for ' +
-                                        name +
-                                        ' · ' +
-                                        t.title +
-                                        taskQualifier(t, data.tasks)
-                                      }
+                                      label={'Delete grade for ' + pairLabel}
                                       action={() => deleteGrades([key])}
                                     >
                                       <Trash2 size={16} />
@@ -1865,13 +1904,7 @@ export function Gradebook() {
                                 ) : (
                                   <button
                                     className="insLink"
-                                    aria-label={
-                                      'Add grade for ' +
-                                      name +
-                                      ' · ' +
-                                      t.title +
-                                      taskQualifier(t, data.tasks)
-                                    }
+                                    aria-label={'Add grade for ' + pairLabel}
                                     onClick={open}
                                   >
                                     Add grade
@@ -1944,7 +1977,7 @@ export function Gradebook() {
                               <td>
                                 <button
                                   className="insLink"
-                                  aria-label={t.title + taskQualifier(t, data.tasks)}
+                                  aria-label={taskLabel(t)}
                                   onClick={() => openGrades(t.id)}
                                 >
                                   {t.title}
@@ -1958,7 +1991,13 @@ export function Gradebook() {
                               <td>{dateLabel(t.due)}</td>
                               <td>{t.maxPoints}</td>
                               <td>
-                                <button className="insLink" onClick={() => openGrades(t.id)}>
+                                <button
+                                  className="insLink"
+                                  aria-label={
+                                    recorded + ' of ' + count + ' graded · ' + taskLabel(t)
+                                  }
+                                  onClick={() => openGrades(t.id)}
+                                >
                                   {recorded} of {count}
                                 </button>
                                 <div className="insProgress">
@@ -1972,14 +2011,14 @@ export function Gradebook() {
                               <td>
                                 <div className="insRow">
                                   <IconAction
-                                    label={'Edit task ' + t.title + taskQualifier(t, data.tasks)}
+                                    label={'Edit task ' + taskLabel(t)}
                                     action={() => setEdit(t)}
                                   >
                                     <Pencil size={16} />
                                   </IconAction>
                                   <IconAction
                                     danger
-                                    label={'Delete task ' + t.title + taskQualifier(t, data.tasks)}
+                                    label={'Delete task ' + taskLabel(t)}
                                     action={() => deleteTask(t)}
                                   >
                                     <Trash2 size={16} />
@@ -2001,7 +2040,7 @@ export function Gradebook() {
           </>
         )}
       </section>
-      {edit && (
+      {!unavailable && edit && (
         <TaskEditor
           students={students}
           original={edit === 'new' ? undefined : edit}
@@ -2024,7 +2063,7 @@ export function Gradebook() {
           }}
         />
       )}
-      {target && (
+      {!unavailable && target && (
         <GradeEditor
           initial={target}
           roster={entry.students}
@@ -2043,7 +2082,7 @@ export function Gradebook() {
           }}
         />
       )}
-      {confirm && <Confirm info={confirm} close={() => setConfirm(undefined)} />}
+      {!unavailable && confirm && <Confirm info={confirm} close={() => setConfirm(undefined)} />}
     </div>
   )
 }

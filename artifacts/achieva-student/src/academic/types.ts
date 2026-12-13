@@ -101,6 +101,7 @@ export type Mail = {
   retryBlocked?: boolean
 }
 export type State = {
+  storage?: { usedBytes: number; maxBytes: number }
   version: number
   data: Data
   mail: Mail[]
@@ -141,9 +142,49 @@ export function isAssigned(student: Student, task: Task): boolean {
   return start === undefined || Date.parse(task.due) >= Date.parse(start)
 }
 
-// Keep the full percentages for ranking and aggregation.
-export const rawScore = (g: Grade, t: Task) => (g.points / t.maxPoints) * 100
+// Read the same decimal digits that survive saving a grade, including scientific notation.
+// The integer ratio keeps equivalent marks such as 84/100 and 16.8/20 identical
+// before aggregation, sorting and modelling. Never round scores to create ties.
+function decimal(value: number): [bigint, number] {
+  const [digits, exp] = String(value).split('e')
+  const [whole, fraction = ''] = digits.split('.')
+  return [BigInt(whole + fraction), Number(exp ?? 0) - fraction.length]
+}
+
+function gradeRatio(points: number, maximum: number): [bigint, bigint] {
+  const [n, a] = decimal(points)
+  const [d, b] = decimal(maximum)
+  return a >= b ? [n * 10n ** BigInt(a - b), d] : [n, d * 10n ** BigInt(b - a)]
+}
+
+export function rawScore(g: Pick<Grade, 'points'>, t: Pick<Task, 'maxPoints'>) {
+  const { points } = g
+  const { maxPoints } = t
+  if (Number.isInteger(points) && Number.isInteger(maxPoints)) return (points / maxPoints) * 100
+  const [n, d] = gradeRatio(points, maxPoints)
+  if (d <= Number.MAX_SAFE_INTEGER) return (Number(n) / Number(d)) * 100
+
+  // Long decimal inputs can exceed the safe integer range. Reduce before
+  // converting to numbers so equivalent fractions still divide identically.
+  let a = n
+  let b = d
+  while (b) [a, b] = [b, a % b]
+  const denominator = Number(d / a)
+  if (!Number.isFinite(denominator)) return (points * 100) / maxPoints
+  return (Number(n / a) / denominator) * 100
+}
+
 export const score = (g: Grade, t: Task) => roundGrade(rawScore(g, t))
+
+// Resolve the academic target using the entered decimals even if a nearby
+// score rounds onto the 70% boundary in the table or the grade preview.
+export function gradePercent(g: Grade, t: Task) {
+  const pct = score(g, t)
+  if (pct !== 70) return pct + '%'
+  const [n, d] = gradeRatio(g.points, t.maxPoints)
+  const difference = 10n * n - 7n * d
+  return difference < 0n ? '<70%' : difference > 0n ? '>70%' : '70%'
+}
 
 // Round half up for display. The division and scaling in rawScore can place
 // an exact midpoint a few floating-point steps below its decimal value.

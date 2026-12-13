@@ -15,6 +15,18 @@ The first visit creates four courses and twelve fictional students with sample g
 
 If another window saves first, Achieva cancels the stale action, closes the dialog and refreshes the records. Review the changes before trying again. **Clear filters** in Gradebook also resets the course selection.
 
+## Returning to a record
+
+Opening Gradebook from Courses keeps the requested course in the browser address. If you change courses in another tab of the app and then use Back, Gradebook asks which selection to use before it offers any grade actions. Removing the course focus keeps the current shared selection. A removed or ambiguous student link also requires a fresh choice.
+
+Workspace search shows the match count. Choose **Show more** for another 20 matches, or add a task’s displayed date or short reference. Advisor roster searches return with Back. Choosing a student again in workspace search opens a fresh view. When titles match, check the course, deadline, points and reference in Gradebook, Risk signals and the planner.
+
+## Workspace storage
+
+In Instructor view, open the profile menu and choose **Workspace settings** to see how much space the records and email history use. A warning appears at 80% of the 8 MB workspace budget. A rejected large update leaves the previous save intact. Capacity depends on record lengths, saved estimates and email history.
+
+The server reads existing single-row records as before. Above 512,000 bytes, a save moves the data and outbox into owner-specific pages. The page writes and version check share one database transaction. The browser sends changes to grade pairs and any modified collections. The server validates the merged records and keeps ownership of grade-entry predictions and email history. Loading and rendering still use the full workspace, so the limit is a memory guard for this private app. Deploy both migrations before running the updated Worker. Keep a page-aware reader when reverting code after a large workspace has been saved.
+
 ## Compare courses and sort students
 
 Open **All courses** and check one or more sections. Changes appear immediately. **Done** closes the menu. With two or more courses checked, staff can choose **Any selected course** for everyone enrolled in at least one, or **All selected courses** to require every checked course. **All courses** restores the unrestricted view. Each role and each student has a separate selection in the current browser tab. Filters persist across page navigation and refreshes. A workspace search for someone or something outside the selection clears the filter to reveal that result.

@@ -1,4 +1,5 @@
 import { taskQualifier } from './task-details'
+import { signalTaskLabels } from './signal-task-labels'
 import { useState, useMemo, useEffect } from 'react'
 import {
   Activity,
@@ -541,6 +542,10 @@ export function Overview() {
     enrollmentDetail =
       (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
   const watched = [...priority.values()].filter((r) => r.level !== 'Low').slice(0, 5)
+  const taskLabel = useMemo(
+    () => signalTaskLabels(data.tasks, data.courses),
+    [data.tasks, data.courses],
+  )
   const plans = data.plans
     .filter(
       (p) =>
@@ -640,25 +645,35 @@ export function Overview() {
               </button>
             </div>
             {plans.length ? (
-              plans.slice(0, 5).map((p) => (
-                <div className="planRow" key={p.id}>
-                  <input
-                    aria-label={'Complete ' + p.title}
-                    type="checkbox"
-                    disabled={busy}
-                    checked={false}
-                    onChange={() =>
-                      void save((d) => setPlanDone(d, p.id, true), 'Study session completed')
-                    }
-                  />
-                  <div>
-                    <b>{p.title}</b>
-                    <p>
-                      {dateLabel(p.start)} · {p.minutes} min
-                    </p>
+              plans.slice(0, 5).map((p) => {
+                const linked = p.taskId && byId.get(p.taskId)
+                const qualifier = linked ? taskLabel(linked).qualifier : ''
+                return (
+                  <div className="planRow" key={p.id}>
+                    <input
+                      aria-label={'Complete ' + p.title + qualifier}
+                      type="checkbox"
+                      disabled={busy}
+                      checked={false}
+                      onChange={() =>
+                        void save((d) => setPlanDone(d, p.id, true), 'Study session completed')
+                      }
+                    />
+                    <div>
+                      <b>{p.title}</b>
+                      <p>
+                        {dateLabel(p.start)} · {p.minutes} min
+                      </p>
+                      {linked && qualifier && (
+                        <p>
+                          Linked task · {linked.title}
+                          {qualifier}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))
+                )
+              })
             ) : (
               <div className="blank">
                 No planned sessions.{' '}
@@ -738,7 +753,9 @@ export function Overview() {
 export function AdvisorRoster() {
   const { selected, list, grades, priority } = useOverview(),
     { navigate } = useWorkspace()
-  const [search, change] = useState('')
+  const [search, change] = useState(() =>
+    typeof history.state?.advisorSearch === 'string' ? history.state.advisorSearch : '',
+  )
   const needle = searchKey(search)
   const shown = list.filter((s) => searchKey(s.name + ' ' + s.email).includes(needle))
   return (
@@ -755,7 +772,11 @@ export function AdvisorRoster() {
           <input
             type="search"
             value={search}
-            onChange={(e) => change(e.target.value)}
+            onChange={(e) => {
+              const advisorSearch = e.target.value
+              history.replaceState({ ...history.state, advisorSearch }, '')
+              change(advisorSearch)
+            }}
             placeholder="Search students"
             aria-label="Search students"
           />

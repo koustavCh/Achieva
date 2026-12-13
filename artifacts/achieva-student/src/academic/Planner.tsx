@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
   AlarmClock,
   Bell,
@@ -23,6 +23,8 @@ import { advisorEvents } from '../advisor-data'
 import { CourseFilter } from './CourseFilter'
 import { includesCourse } from './course-scope'
 import { Modal, useWorkspace } from './workspace'
+import { signalTaskLabels } from './signal-task-labels'
+import { taskQualifier } from './task-details'
 import {
   dateLabel,
   id,
@@ -58,6 +60,12 @@ const duration = (minutes: number) =>
   minutes < 60
     ? minutes + ' min'
     : Math.floor(minutes / 60) + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '')
+
+// Match Risk signals even when a completed task no longer appears in the checklist.
+function useTaskLabels({ tasks, courses }: Data) {
+  return useMemo(() => signalTaskLabels(tasks, courses), [tasks, courses])
+}
+
 function useClock() {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -127,6 +135,7 @@ type Editor = {
 type EditorProps = { student: Student; editor: Editor; close: (saved?: Date) => void }
 function EditItem({ student, editor, close }: EditorProps) {
   const { save, data, scope, setCourseId, busy } = useWorkspace()
+  const taskLabel = useTaskLabels(data)
   const planMode = editor.type === 'plan'
   const plan = editor.item && 'start' in editor.item ? editor.item : undefined
   const reminder = editor.item && 'at' in editor.item ? editor.item : undefined
@@ -249,7 +258,16 @@ function EditItem({ student, editor, close }: EditorProps) {
         {editor.remove ? (
           <p>
             Delete <strong>{editor.item?.title}</strong>
-            {related ? ' and its linked alert' : ''}? This action cannot be undone.
+            {related ? ' and its linked alert' : ''}?
+            {task && (
+              <>
+                <br />
+                Linked task · {task.title}
+                {taskLabel(task).qualifier}
+              </>
+            )}
+            <br />
+            This action cannot be undone.
           </p>
         ) : (
           <>
@@ -294,7 +312,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                   <option value="">No linked task</option>
                   {taskOptions.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.title} · {dayText(new Date(t.due))}
+                      {t.title} · {taskQualifier(t, data.tasks, '') || dayText(new Date(t.due))}
                     </option>
                   ))}
                 </select>
@@ -328,7 +346,7 @@ function EditItem({ student, editor, close }: EditorProps) {
             {task && (
               <p className={Date.parse(when) > Date.parse(task.due) ? 'study-warn' : ''}>
                 {Date.parse(when) > Date.parse(task.due) ? 'This is after the deadline. ' : ''}Due{' '}
-                {dateLabel(task.due)}.
+                {taskLabel(task).due}.
               </p>
             )}
             {planMode && (
@@ -410,6 +428,7 @@ function PlanPage({ student }: { student: Student }) {
   const now = useClock()
   const { editor, setEditor, dismiss } = useEditor('plan', student)
   const assigned = assignedTasks(data, student)
+  const taskLabel = useTaskLabels(data)
   const studentPlans = data.plans.filter(
     (p) => p.studentId === student.id && (!p.taskId || assigned.has(p.taskId)),
   )
@@ -465,21 +484,24 @@ function PlanPage({ student }: { student: Student }) {
   function add(task?: Task, date?: Date) {
     setEditor({ type: 'plan', task, date })
   }
-  const events: EventRow[] = plans.map((plan) => ({
-    key: 'p' + plan.id,
-    start: Date.parse(plan.start),
-    label: 'Study plan',
-    title: plan.title,
-    info: [
-      code(plan.courseId),
-      duration(plan.minutes),
-      plan.taskId ? assigned.get(plan.taskId)?.title : undefined,
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    plan,
-    done: plan.done,
-  }))
+  const events: EventRow[] = plans.map((plan) => {
+    const linked = plan.taskId ? assigned.get(plan.taskId) : undefined
+    return {
+      key: 'p' + plan.id,
+      start: Date.parse(plan.start),
+      label: 'Study plan',
+      title: plan.title,
+      info: [
+        linked ? taskLabel(linked).course : code(plan.courseId),
+        duration(plan.minutes),
+        linked && linked.title + taskQualifier(linked, data.tasks),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      plan,
+      done: plan.done,
+    }
+  })
   if (!showAll) {
     for (const task of tasks)
       events.push({
@@ -487,7 +509,7 @@ function PlanPage({ student }: { student: Student }) {
         start: Date.parse(task.due),
         label: 'Deadline',
         title: task.title,
-        info: code(task.courseId) + ' · ' + task.kind,
+        info: taskLabel(task).course + ' · ' + task.kind + taskQualifier(task, data.tasks),
         task,
         done: marked.includes(task.id),
       })
@@ -628,6 +650,8 @@ function PlanPage({ student }: { student: Student }) {
                 rows.map((row) => {
                   const plan = row.plan,
                     task = row.task
+                  const linked = plan?.taskId ? assigned.get(plan.taskId) : task
+                  const actionName = row.title + (linked ? taskLabel(linked).qualifier : '')
                   return (
                     <div key={row.key} className={'study-row' + (row.done ? ' study-done' : '')}>
                       <div className="study-time">
@@ -651,20 +675,20 @@ function PlanPage({ student }: { student: Student }) {
                             type="checkbox"
                             checked={row.done}
                             disabled={busy}
-                            aria-label={(row.done ? 'Reopen ' : 'Complete ') + row.title}
+                            aria-label={(row.done ? 'Reopen ' : 'Complete ') + actionName}
                             onChange={() => (plan ? completePlan(plan) : completeTask(task!))}
                           />
                         )}
                         {plan && (
                           <>
                             <Tool
-                              label={'Edit ' + row.title}
+                              label={'Edit ' + actionName}
                               onClick={() => setEditor({ type: 'plan', item: plan })}
                             >
                               <Pencil />
                             </Tool>
                             <Tool
-                              label={'Delete ' + row.title}
+                              label={'Delete ' + actionName}
                               danger
                               onClick={() => setEditor({ type: 'plan', item: plan, remove: true })}
                             >
@@ -703,22 +727,27 @@ function PlanPage({ student }: { student: Student }) {
                 <input
                   type="checkbox"
                   checked={tasksDone}
-                  aria-label={(tasksDone ? 'Reopen ' : 'Mark complete ') + t.title}
+                  aria-label={
+                    (tasksDone ? 'Reopen ' : 'Mark complete ') + t.title + taskLabel(t).qualifier
+                  }
                   disabled={busy}
                   onChange={() => completeTask(t)}
                 />
                 <div className="study-copy">
                   <span>
-                    {code(t.courseId)} · {t.kind}
+                    {taskLabel(t).course} · {t.kind}
                   </span>
                   <strong>{t.title}</strong>
                   <small className={!tasksDone && Date.parse(t.due) < now ? 'study-warn' : ''}>
                     {!tasksDone && Date.parse(t.due) < now ? 'Overdue · ' : ''}
-                    {dateLabel(t.due)}
+                    {taskLabel(t).due}
                   </small>
                 </div>
                 {!tasksDone && (
-                  <Tool label={'Plan time for ' + t.title} onClick={() => add(t)}>
+                  <Tool
+                    label={'Plan time for ' + t.title + taskLabel(t).qualifier}
+                    onClick={() => add(t)}
+                  >
                     <CalendarPlus />
                   </Tool>
                 )}
@@ -764,6 +793,7 @@ function AlertPage({ student }: { student: Student }) {
   const [filter, setFilter] = useState('All')
   const { editor, setEditor, dismiss } = useEditor('reminder', student)
   const now = useClock()
+  const taskLabel = useTaskLabels(data)
   const items = alertsFor(data, sid, risks, now).filter(
     (a) => !a.courseId || includesCourse(scope, a.courseId),
   )
@@ -810,7 +840,11 @@ function AlertPage({ student }: { student: Student }) {
         </div>
         {visible.map((item) => {
           const r = item.reminder
-          const course = data.courses.find((c) => c.id === item.courseId)
+          const task = item.task
+          const course = task
+            ? taskLabel(task).course
+            : data.courses.find((c) => c.id === item.courseId)?.code
+          const actionName = item.title + (task ? taskLabel(task).qualifier : '')
           const kind =
             item.type === 'risk'
               ? 'High risk · Demo estimate'
@@ -835,19 +869,25 @@ function AlertPage({ student }: { student: Student }) {
               <div className="study-copy">
                 <span>
                   {kind}
-                  {course ? ' · ' + course.code : ''}
+                  {course ? ' · ' + course : ''}
                 </span>
                 <strong>{item.title}</strong>
                 <small>
                   {r ? '' : 'Due '}
-                  {dateLabel(item.at)}
-                  {r && item.task && r.title !== item.task.title ? ' · ' + item.task.title : ''}
+                  {task && !r ? taskLabel(task).due : dateLabel(item.at)}
+                  {r && task && (
+                    <>
+                      {r.title !== task.title ? ' · ' + task.title : ''}
+                      {taskQualifier(task, data.tasks, ' · Due ')}
+                    </>
+                  )}
                 </small>
               </div>
               <div className="study-tools">
                 {item.type === 'risk' && item.task && (
                   <button
                     className="study-text"
+                    aria-label={'View risk for ' + actionName}
                     onClick={() => navigate('/risk?task=' + encodeURIComponent(item.task!.id))}
                   >
                     View risk
@@ -856,6 +896,7 @@ function AlertPage({ student }: { student: Student }) {
                 {item.task && !r && (
                   <button
                     className="study-text"
+                    aria-label={'Make a plan for ' + actionName}
                     onClick={() => navigate('/planner?new=1&task=' + encodeURIComponent(item.task!.id))}
                   >
                     <CalendarDays size={16} /> Make a plan
@@ -863,7 +904,7 @@ function AlertPage({ student }: { student: Student }) {
                 )}
                 {!item.later && (
                   <Tool
-                    label={'Mark ' + item.title + (item.read ? ' unread' : ' read')}
+                    label={'Mark ' + actionName + (item.read ? ' unread' : ' read')}
                     onClick={() =>
                       void save(
                         (d) => setRead(d, sid, item, !item.read),
@@ -877,13 +918,13 @@ function AlertPage({ student }: { student: Student }) {
                 {r && (
                   <>
                     <Tool
-                      label={'Edit ' + r.title}
+                      label={'Edit ' + actionName}
                       onClick={() => setEditor({ type: 'reminder', item: r })}
                     >
                       <Pencil />
                     </Tool>
                     <Tool
-                      label={'Delete ' + r.title}
+                      label={'Delete ' + actionName}
                       danger
                       onClick={() => setEditor({ type: 'reminder', item: r, remove: true })}
                     >

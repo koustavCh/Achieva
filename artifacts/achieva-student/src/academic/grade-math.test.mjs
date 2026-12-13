@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { averageGrade, meanGrade, rawMeanGrade, rawScore, score } from './types.ts'
+import { averageGrade, gradePercent, meanGrade, rawMeanGrade, rawScore, score } from './types.ts'
 import { gradeFieldKeys, gradePresets, sortGrades } from './grade-sort.ts'
 import { rosterRows } from './roster.ts'
+import { calculateRisks } from './risk.ts'
+import { sortSignals } from './signal-sort.ts'
 
 const orders = [
   ...Object.keys(gradePresets),
@@ -86,4 +88,91 @@ test('student rankings use unrounded means even when both display identically', 
     rows.map((r) => averageGrade(r.values)),
     ['81.0%', '81.0%'],
   )
+})
+
+test('exact and adjacent decimal percentages stay on the correct side of the academic target', () => {
+  for (let i = 1; i <= 1000; i++) {
+    const grade = { points: (7 * i) / 100 }
+    const task = { maxPoints: i / 10 }
+    assert.equal(rawScore(grade, task), 70)
+    assert.equal(gradePercent(grade, task), '70%')
+  }
+  for (const [points, maxPoints, expected] of [
+    [69.99, 100, '<70%'],
+    [70.01, 100, '>70%'],
+    [69.99999999999999, 100, '<70%'],
+    [70.00000000000001, 100, '>70%'],
+    [5.809999999999999, 8.3, '<70%'],
+    [5.8100000000000005, 8.3, '>70%'],
+    [7e-8, 1e-7, '70%'],
+    [0, 20, '0%'],
+    [51, 80, '63.8%'],
+    [8.3, 8.3, '100%'],
+  ]) {
+    assert.equal(gradePercent({ points }, { maxPoints }), expected)
+  }
+})
+
+const asc = (field) => ({ field, direction: 'asc' })
+const desc = (field) => ({ field, direction: 'desc' })
+
+test('equivalent marks use secondary sorting in Gradebook and Students, without display rounding', () => {
+  assert.equal(
+    rawScore({ points: 1763.187562507719 }, { maxPoints: 19008.203469228785 }),
+    rawScore({ points: 237 }, { maxPoints: 2555 }),
+  )
+  const students = ['Ava', 'Zoe'].map((name) => ({ id: name, name, courseIds: ['c'] }))
+  const tasks = [100, 20].map((maxPoints, i) => ({
+    id: String(i),
+    title: i ? 'Z Quiz' : 'A Quiz',
+    maxPoints,
+    courseId: 'c',
+  }))
+  const grades = [84, 16.8].map((points, i) => ({
+    points,
+    taskId: tasks[i].id,
+    studentId: students[i].id,
+  }))
+  const data = { grades, students, tasks, completed: {} }
+  const rows = () =>
+    grades.map((g, i) => ({
+      g,
+      s: students[i],
+      t: tasks[i],
+      value: rawScore(g, tasks[i]),
+    }))
+  const roster = () =>
+    rosterRows(data, [], { ids: [], match: 'any' }, '', [asc('average'), desc('name')])
+  const sorted = () => sortGrades(rows(), [asc('score'), desc('title')], [], [])
+  assert.equal(sorted()[0].t.title, 'Z Quiz')
+  assert.equal(roster()[0].s.name, 'Zoe')
+  grades[1].points = 16.80000000001
+  assert.equal(sorted()[0].t.title, 'A Quiz')
+  assert.equal(roster()[0].s.name, 'Ava')
+})
+
+test('equivalent decimal histories produce identical risk and allow a secondary signal sort', () => {
+  const students = ['Ava', 'Zoe'].map((name, i) => ({ id: name, name, courseIds: [String(i)] }))
+  const tasks = students.flatMap(({ id, courseIds }, i) => {
+    const base = { courseId: courseIds[0], kind: 'Quiz', maxPoints: i ? 20 : 100 }
+    return [
+      { ...base, id, due: '2026-01-01T00:00:00Z' },
+      { ...base, id: id + '-next', due: '2026-01-08T00:00:00Z' },
+    ]
+  })
+  const grades = [55.4, 11.08].map((points, i) => ({
+    studentId: students[i].id,
+    taskId: students[i].id,
+    points,
+  }))
+  const estimates = () =>
+    calculateRisks({ students, tasks, grades }, Date.parse('2026-01-02T00:00:00Z'))
+      .filter((risk) => risk.taskId.endsWith('-next'))
+      .map((risk) => ({ risk, who: students.find((s) => s.id === risk.studentId) }))
+  const signals = estimates()
+  assert.equal(signals[0].risk.probability, signals[1].risk.probability)
+  const order = [desc('risk'), desc('student')]
+  assert.equal(sortSignals(signals, order, false)[0].who.name, 'Zoe')
+  grades[1].points = 11.0800000001
+  assert.equal(sortSignals(estimates(), order, false)[0].who.name, 'Ava')
 })

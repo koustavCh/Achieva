@@ -1,3 +1,4 @@
+import { localDatabase, migrateLocal } from './local-db.mjs'
 // Vite-only development. No hosted credentials or mail access.
 export function localApi() {
   return {
@@ -5,24 +6,9 @@ export function localApi() {
     apply: 'serve',
     async configureServer(vite) {
       const { DatabaseSync } = await import('node:sqlite')
-      const { readFileSync } = await import('node:fs')
       const db = new DatabaseSync(':memory:')
-      db.exec(
-        readFileSync(new URL('../../../drizzle/0000_achievaworkspace.sql', import.meta.url), 'utf8'),
-      )
-      const DB = {
-        prepare(sql) {
-          return {
-            bind(...args) {
-              const stmt = db.prepare(sql)
-              return {
-                first: async () => stmt.get(...args) ?? null,
-                run: async () => ({ meta: { changes: stmt.run(...args).changes } }),
-              }
-            },
-          }
-        },
-      }
+      migrateLocal(db)
+      const DB = localDatabase(db)
       vite.middlewares.use(async (req, res, next) => {
         if (!req.url?.startsWith('/api/')) return next()
         try {

@@ -30,7 +30,7 @@ export function toggleCourse(scope: CourseScope, id: string, available: string[]
 
 // Course detail links can narrow the displayed tasks without widening a roster.
 export function focusedCourse(scope: CourseScope, id: string | null) {
-  return id && scope.ids.length > 1 && scope.ids.includes(id) ? id : ''
+  return id && includesCourse(scope, id) ? id : ''
 }
 
 export function matchesMessage(

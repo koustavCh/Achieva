@@ -2,6 +2,8 @@
 
 A signal estimates the probability of a score **strictly below 70%** on one assigned task. A result of 70% meets the target. A probability of 70% means the model puts the task in the High band. The two percentages answer different questions.
 
+Gradebook and Risk signals compare the saved decimal points against the maximum using $10\,\text{points}$ and $7\,\text{maximum}$. For example, 5.81 out of 8.3 is exactly **70%**. If rounding to one decimal place would hide a difference, an individual score shows **<70%** or **>70%**. Equivalent fractions feed the same unrounded grade into the rankings and model.
+
 All training outcomes are synthetic. Use this demonstrator for planning and review. It has no established accuracy for real students. It cannot establish ability or justify an academic penalty.
 
 ## Read an estimate

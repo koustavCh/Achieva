@@ -8,6 +8,7 @@ import {
   gradeKey,
   gradeRows,
   gradeScope,
+  gradeTaskLabels,
   readStatuses,
 } from './grade-filters.ts'
 
@@ -27,6 +28,7 @@ const task = (id, courseId, kind, title, due) => ({
   maxPoints: 30,
 })
 const data = {
+  courses: ['x', 'y', 'z'].map((id) => ({ id })),
   students: [
     { ...student('a', 'Ari Fox', ['x', 'y']), enrolledAt: { x: iso(now) } },
     student('b', 'Ari Fox', ['x']),
@@ -286,4 +288,86 @@ test('grade entry only offers students and tasks that can form a valid pair in t
   assert.deepEqual(choices('student=b&task=lab&tasks=1'), [['b'], ['q2', 'q1']])
   assert.deepEqual(eligibleGradeChoices([], data.tasks), { students: [], tasks: [] })
   assert.deepEqual(eligibleGradeChoices(data.students, []), { students: [], tasks: [] })
+})
+
+test('course links always preserve the original target across every shared filter and subtab', () => {
+  const all = ['x', 'y', 'z', 'w']
+  const fixture = {
+    ...data,
+    courses: all.map((id) => ({ id })),
+    students: [...data.students, student('e', 'Every Course', all)],
+    tasks: [...data.tasks, task('w-quiz', 'w', 'Quiz', 'Chapter 1', now)],
+  }
+  let available = 0
+  let blocked = 0
+  for (let mask = 0; mask < 16; mask++) {
+    const ids = all.filter((_, index) => mask & (1 << index))
+    for (const match of ids.length > 1 ? ['all', 'any'] : ['any']) {
+      for (const focus of all) {
+        for (const suffix of ['', '&tasks=1']) {
+          const query = 'focusCourse=' + focus + suffix
+          const stored = read(write(read(query)))
+          assert.equal(stored.focusCourse, focus)
+          const selected = gradeScope(fixture, { ids, match }, stored)
+          const conflict = !!ids.length && !ids.includes(focus)
+          assert.equal(selected.unavailableCourse, conflict)
+          if (conflict) {
+            blocked++
+            assert.deepEqual(selected.students, [])
+            assert.deepEqual(selected.tasks, [])
+            assert.deepEqual(rows(selected), [])
+          } else {
+            available++
+            assert.deepEqual(new Set(selected.tasks.map((t) => t.courseId)), new Set([focus]))
+            const eligible = fixture.students.filter(
+              (s) =>
+                s.courseIds.includes(focus) &&
+                (match === 'any' || ids.every((id) => s.courseIds.includes(id))),
+            )
+            assert.deepEqual(new Set(selected.students), new Set(eligible))
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual({ available, blocked }, { available: 128, blocked: 88 })
+})
+
+test('invalid, removed and ambiguous course links hold all actions until resolved', () => {
+  for (const query of [
+    'focusCourse=',
+    'focusCourse=gone',
+    'focusCourse=x&focusCourse=y',
+    'focusCourse=x&focusCourse=x',
+  ]) {
+    for (const suffix of ['', '&tasks=1', '&student=a&task=q2&grade=1', '&new=1']) {
+      const stored = read(write(read(query + suffix)))
+      const result = gradeScope(data, unrestricted, stored)
+      assert.equal(result.unavailableCourse, true)
+      assert.deepEqual(result.roster, [])
+      assert.deepEqual(result.tasks, [])
+      assert.deepEqual(rows(result), [])
+      const recovered = gradeScope(data, unrestricted, { ...stored, focusCourse: null })
+      assert.equal(recovered.unavailableCourse, false)
+      assert.ok(recovered.tasks.length)
+    }
+  }
+})
+
+test('grade and task actions distinguish courses, sections and matching assessments', () => {
+  const courses = [
+    { id: 'x', code: 'BIO 115', section: '01' },
+    { id: 'y', code: 'BIO 115', section: '02' },
+    { id: 'z', code: 'CS 301', section: '01' },
+  ]
+  const tasks = ['x', 'y', 'z', 'z'].map((course, i) =>
+    task('quiz-' + i, course, 'Quiz', 'Quiz 1', now),
+  )
+  tasks.push(task('only', 'z', 'Exam', 'Final', now))
+  const label = gradeTaskLabels({ tasks, courses })
+  assert.equal(new Set(tasks.map(label)).size, tasks.length)
+  assert.equal(label(tasks[0]), 'Quiz 1 · BIO 115 · Section 01')
+  assert.equal(label(tasks[1]), 'Quiz 1 · BIO 115 · Section 02')
+  assert.match(label(tasks[2]), /^Quiz 1 · CS 301 · .*30 pts · Ref quiz-2$/)
+  assert.equal(label(tasks[4]), 'Final · CS 301')
 })

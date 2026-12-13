@@ -1,6 +1,7 @@
 import { gradeIds, gradeStudents, type GradeLink } from './gradebook-link.ts'
 import { includesCourse, focusedCourse, matchesStudent, type CourseScope } from './course-scope.ts'
 import { isAssigned, rawScore, type Data, type Grade, type Student, type Task } from './types.ts'
+import { signalTaskLabels } from './signal-task-labels.ts'
 import { searchKey } from './student-identity.ts'
 
 export const grading = ['Graded', 'Ungraded'] as const
@@ -22,7 +23,11 @@ export function deadline(due: number, now: number): (typeof deadlines)[number] {
 
 export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
   const focus = focusedCourse(scope, link.focusCourse)
-  const roster = data.students
+  // Back can restore a course link after the shared filter has changed elsewhere.
+  // A conflicting or stale link must never fall back to an unrestricted list.
+  const unavailableCourse =
+    link.focusCourse !== null && (!focus || !data.courses.some((c) => c.id === focus))
+  const roster = (unavailableCourse ? [] : data.students)
     .filter((s) => matchesStudent(scope, s) && (!focus || s.courseIds.includes(focus)))
     .sort((a, b) => a.name.localeCompare(b.name))
   const students = gradeStudents(roster, link.student)
@@ -31,7 +36,7 @@ export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
   // may be restored on return, but never change counts or actions in Tasks.
   const taskIds = link.tab === 'grades' ? gradeIds(link.task) : []
   const chosen = new Set(taskIds)
-  const tasks = data.tasks
+  const tasks = (unavailableCourse ? [] : data.tasks)
     .filter(
       (t) =>
         includesCourse(scope, t.courseId) &&
@@ -41,6 +46,7 @@ export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
     .sort((a, b) => Date.parse(b.due) - Date.parse(a.due))
   const activeTasks = chosen.size ? tasks.filter((t) => chosen.has(t.id)) : tasks
   return {
+    unavailableCourse,
     roster,
     students,
     studentIds,
@@ -58,6 +64,16 @@ export function eligibleGradeChoices(students: Student[], tasks: Task[]) {
   return {
     students: students.filter((s) => tasks.some((t) => isAssigned(s, t))),
     tasks: tasks.filter((t) => students.some((s) => isAssigned(s, t))),
+  }
+}
+
+// A button's accessible name must identify its course even when read
+// independently. Reuse the same duplicate-title qualifiers as Risk signals.
+export function gradeTaskLabels(data: Pick<Data, 'tasks' | 'courses'>) {
+  const label = signalTaskLabels(data.tasks, data.courses)
+  return (task: Task) => {
+    const { course, qualifier } = label(task)
+    return task.title + (qualifier || ' · ' + course)
   }
 }
 

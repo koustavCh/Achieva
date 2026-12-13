@@ -1,5 +1,11 @@
-import { taskDescription } from './academic/task-details'
-import { useEffect, useState, useMemo, useRef } from 'react'
+import { workspaceUpdate } from './academic/workspace-update'
+import {
+  workspaceRoute,
+  newWorkspaceEntry,
+  searchTask,
+  searchResults,
+} from './academic/workspace-navigation'
+import { useEffect, useState, useMemo, useRef, useLayoutEffect } from 'react'
 import {
   BookOpen,
   Bell,
@@ -25,15 +31,8 @@ import {
   LogOut,
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
-import { searchKey, studentLabel } from './academic/student-identity'
-import {
-  isAssigned,
-  type Data,
-  type Task,
-  type State,
-  type View,
-  type Workspace,
-} from './academic/types'
+import { studentLabel } from './academic/student-identity'
+import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
 import {
   includesCourse,
   matchesStudent,
@@ -75,6 +74,15 @@ const nav: Record<View, Nav[]> = {
   ],
   advisor: [summary, roster, risk, courses, ['/schedule', 'Schedule', CalendarDays]],
 }
+type SearchEntry = {
+  url: string
+  label: string
+  Icon: typeof BookOpen
+  email?: string
+  description?: string
+  keywords?: string
+}
+const searchBatch = 20
 const roleLabels = { instructor: 'Instructor', student: 'Student', advisor: 'Advisor' }
 const current = () => location.pathname + location.search
 const initialView = (): View => {
@@ -99,6 +107,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
     { student, data, view, ownerName, switchView, navigate } = w
   const [popover, setPop] = useState(''),
     [search, setSearch] = useState(''),
+    [limit, setLimit] = useState(searchBatch),
     [dialog, setDialog] = useState('')
   const now = Date.now()
   const personal = view === 'student',
@@ -121,17 +130,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             ),
           )
         : 0
-  const raw = route.split('?')[0].replace(/^\/advisor(\/|$)/, '/')
-  const page =
-    raw === '/risk-signals'
-      ? '/risk'
-      : raw === '/schedule' && personal
-        ? '/planner'
-        : raw.startsWith('/courses/')
-          ? '/courses'
-          : raw
-  const allowed = nav[view].some((row) => row[0] === page)
-  const active = allowed ? page : '/'
+  const active = workspaceRoute(route, view, nav[view]).page
   const go = (path: string) => {
     setPop('')
     setDialog('')
@@ -148,6 +147,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         e.preventDefault()
         setPop('')
         setSearch('')
+        setLimit(searchBatch)
         setDialog('search')
       }
     }
@@ -180,9 +180,6 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   const options = personal
     ? data.students.map((s) => ({ name: studentLabel(s, data.students), id: s.id }))
     : []
-  const needle = searchKey(search)
-  const found = (term: string) => searchKey(term).includes(needle)
-  const relevant = (id: string) => !personal || student?.courseIds.includes(id)
   function openSearchResult(url: string) {
     const params = new URL(url, location.href).searchParams
     const person = data.students.find((s) => s.id === params.get('student'))
@@ -197,41 +194,36 @@ function Shell({ route, visit }: { route: string; visit: number }) {
     }
     go(url)
   }
-  const results: { url: string; label: string; Icon: typeof BookOpen; task?: Task }[] =
-    dialog !== 'search'
-      ? []
-      : [
-          ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
-          ...data.courses
-            .filter((c) => relevant(c.id))
-            .map((c) => ({
-              url: '/courses?course=' + c.id,
-              label: c.code + ' · ' + c.name,
-              Icon: BookOpen,
-            })),
-          ...(!personal
-            ? data.students.map((s) => ({
-                url: teach ? '/students?student=' + s.id : '/risk?student=' + s.id,
-                label: studentLabel(s, data.students),
-                email: s.email,
-                Icon: UserRound,
-              }))
-            : []),
-          ...data.tasks
-            .filter((t) => !personal || (student && isAssigned(student, t)))
-            .sort((a, b) => b.due.localeCompare(a.due))
-            .map((t) => ({
-              url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
-              task: t,
-              label: t.title + ' · ' + data.courses.find((c) => c.id === t.courseId)?.code,
-              Icon: ClipboardList,
-            })),
-        ]
-          .filter(
-            (r) =>
-              found(r.label) || ('email' in r && typeof r.email === 'string' && found(r.email)),
-          )
-          .slice(0, 20)
+  const entries = useMemo<SearchEntry[]>(() => {
+    if (dialog !== 'search') return []
+    const courses = data.courses.filter((c) => !personal || student?.courseIds.includes(c.id))
+    const codes = new Map(courses.map((c) => [c.id, c.code]))
+    return [
+      ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
+      ...courses.map((c) => ({
+        url: '/courses?course=' + c.id,
+        label: c.code + ' · ' + c.name,
+        Icon: BookOpen,
+      })),
+      ...(!personal
+        ? data.students.map((s) => ({
+            url: teach ? '/students?student=' + s.id : '/risk?student=' + s.id,
+            label: studentLabel(s, data.students),
+            email: s.email,
+            Icon: UserRound,
+          }))
+        : []),
+      ...data.tasks
+        .filter((t) => !personal || (student && isAssigned(student, t)))
+        .sort((a, b) => b.due.localeCompare(a.due))
+        .map((t) => ({
+          url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
+          ...searchTask(t, data.tasks, codes.get(t.courseId) ?? t.courseId),
+          Icon: ClipboardList,
+        })),
+    ]
+  }, [dialog, view, personal, teach, data, student])
+  const { total, shown: results } = searchResults(entries, search, limit)
   return (
     <>
       <header className="acHeader">
@@ -268,6 +260,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
               onClick={() => {
                 setDialog('search')
                 setSearch('')
+                setLimit(searchBatch)
               }}
             >
               <Search size={20} />
@@ -339,6 +332,20 @@ function Shell({ route, visit }: { route: string; visit: number }) {
         </div>
       </header>
       <main className="acPage">
+        {view === 'instructor' && w.storage && w.storage.usedBytes >= w.storage.maxBytes * 0.8 && (
+          <aside className="acStorageWarning" role="status">
+            <Info size={19} aria-hidden="true" />
+            <span>
+              <strong>
+                Workspace storage is{' '}
+                {Math.min(100, Math.floor((100 * w.storage.usedBytes) / w.storage.maxBytes))}% full.
+              </strong>{' '}
+              {(Math.max(0, w.storage.maxBytes - w.storage.usedBytes) / 1_000_000).toFixed(2)} MB
+              remaining. Review storage before adding another class. Changes that exceed the limit
+              cannot be saved.
+            </span>
+          </aside>
+        )}
         {personal && (
           <div className="asStudent">
             <GraduationCap size={19} /> <span>Student view</span>
@@ -415,7 +422,10 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             type="search"
             style={{ width: '100%' }}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setLimit(searchBatch)
+            }}
             aria-label="Search"
             placeholder={personal ? 'Find a course or task' : 'Find a student, course or task'}
             onKeyDown={(e) => {
@@ -424,7 +434,13 @@ function Shell({ route, visit }: { route: string; visit: number }) {
               }
             }}
           />
-          <div className="findList">
+          <div className="findInfo">
+            <span>Try a task’s due date or reference.</span>
+            <strong role="status">
+              {results.length} of {total} {total === 1 ? 'result' : 'results'}
+            </strong>
+          </div>
+          <div className="findList" key={search}>
             {results.map((result) => {
               const { label, url, Icon } = result
               return (
@@ -432,12 +448,29 @@ function Shell({ route, visit }: { route: string; visit: number }) {
                   <Icon />
                   <span>
                     {label}
-                    {result.task && <small>{taskDescription(result.task, data.tasks)}</small>}
+                    {result.description && <small>{result.description}</small>}
                   </span>
                   <ChevronRight className="end" />
                 </button>
               )
             })}
+            {results.length < total && (
+              <button
+                key="show-more"
+                className="findMore"
+                onClick={(e) => {
+                  const previous = e.currentTarget.previousElementSibling
+                  setLimit((n) => n + searchBatch)
+                  // Move keyboard focus to the first newly revealed record.
+                  requestAnimationFrame(() => {
+                    const next = previous?.nextElementSibling
+                    if (next instanceof HTMLButtonElement) next.focus()
+                  })
+                }}
+              >
+                Show more
+              </button>
+            )}
             {!results.length && <p className="blank">No matching results.</p>}
           </div>
         </Modal>
@@ -450,6 +483,22 @@ function Shell({ route, visit }: { route: string; visit: number }) {
               This workspace belongs to {ownerName}. The instructor, advisor and student views all
               use your signed-in account. They share the same records.
             </p>
+            {teach && w.storage && (
+              <>
+                <h3>Workspace storage</h3>
+                <progress
+                  aria-label="Workspace storage used"
+                  className="acStorage"
+                  value={Math.min(w.storage.usedBytes, w.storage.maxBytes)}
+                  max={w.storage.maxBytes}
+                />
+                <p>
+                  {(w.storage.usedBytes / 1_000_000).toFixed(2)} MB of{' '}
+                  {w.storage.maxBytes / 1_000_000} MB used by your records and email history. You’ll
+                  see a warning at 80%.
+                </p>
+              </>
+            )}
             <h3>Data and notifications</h3>
             <p>
               {data.students.filter((s) => s.demo).length} sample students are marked for testing.
@@ -611,6 +660,13 @@ export default function App() {
       return undefined
     }
   }
+  useLayoutEffect(() => {
+    const { address } = workspaceRoute(route, view, nav[view])
+    if (route !== address && route === current()) {
+      history.replaceState({}, '', address)
+      setRoute(address)
+    }
+  }, [route, view])
   useEffect(() => {
     void load()
     const pop = () => {
@@ -628,11 +684,10 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [toast])
   function navigate(p: string) {
-    // Opening a task explicitly must also work from a filtered copy of that
-    // same URL. A fresh entry lets Back recover the original work list.
-    const freshTask = p === current() && new URL(p, location.href).searchParams.has('task')
-    if (p === route && (p !== current() || freshTask)) setVisit((v) => v + 1)
-    if (p !== current() || freshTask) history.pushState({}, '', p)
+    if (newWorkspaceEntry(p, current())) {
+      if (p === route) setVisit((v) => v + 1)
+      history.pushState({}, '', p)
+    }
     setRoute(current())
     window.scrollTo(0, 0)
   }
@@ -658,7 +713,10 @@ export default function App() {
       const res = await fetch(retry ? '/api/retry' : '/api/state', {
         method: retry ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json', 'X-Achieva-Client': '1' },
-        body: JSON.stringify({ version: state.version, ...(retry ? { id: retry } : { data }) }),
+        body: JSON.stringify({
+          version: state.version,
+          ...(retry ? { id: retry } : { changes: workspaceUpdate(state.data, data) }),
+        }),
       })
       if (res.status === 409) {
         // Discard stale confirmation closures and selections. Never replay a destructive action.
