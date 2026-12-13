@@ -268,9 +268,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             </button>
             <button
               className="iconBtn"
-              aria-label={
-                personal ? 'Student alerts' : teach ? 'Risk email previews' : 'Risk signals'
-              }
+              aria-label={personal ? 'Student alerts' : teach ? 'Risk emails' : 'Risk signals'}
               onClick={() => go(personal ? '/alerts' : teach ? '/emails' : '/risk')}
             >
               <Bell size={20} />
@@ -766,7 +764,12 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     setPreview(role === 'student')
     navigate('/')
   }
-  async function persist(update: ((draft: Data) => void) | null, message?: string, retry?: string) {
+  async function persist(
+    update: ((draft: Data) => void) | null,
+    message?: string,
+    retry?: string,
+    selection?: import('./academic/types').MailTarget[],
+  ) {
     if (!state || lock.current) return false
     lock.current = true
     setBusy(true)
@@ -774,12 +777,16 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     try {
       const data = structuredClone(state.data)
       update?.(data)
-      const res = await fetch(retry ? '/api/retry' : '/api/state', {
-        method: retry ? 'POST' : 'PUT',
+      const res = await fetch(selection ? '/api/send' : retry ? '/api/retry' : '/api/state', {
+        method: retry || selection ? 'POST' : 'PUT',
         headers: { ...profileHeaders(token), ...postHeaders },
         body: JSON.stringify({
           version: state.version,
-          ...(retry ? { id: retry } : { changes: workspaceUpdate(state.data, data) }),
+          ...(selection
+            ? { selection }
+            : retry
+              ? { id: retry }
+              : { changes: workspaceUpdate(state.data, data) }),
         }),
       })
       if (res.status === 401) {
@@ -818,7 +825,20 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       setConflict('')
       setState(response)
       tick(Date.now())
-      setToast(message || 'Changes saved')
+      if (selection) {
+        const targets = new Set(selection.map((m) => JSON.stringify([m.studentId, m.taskId])))
+        const accepted = response.mail.filter(
+          (m: import('./academic/types').Mail) =>
+            m.status === 'sent' && targets.has(JSON.stringify([m.studentId, m.taskId])),
+        ).length
+        setToast(
+          accepted +
+            ' of ' +
+            selection.length +
+            ' accepted by the provider.' +
+            (accepted < selection.length ? ' Check delivery statuses.' : ''),
+        )
+      } else setToast(message || 'Changes saved')
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Could not save. Please try again.'
@@ -877,6 +897,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     risks,
     busy,
     save: persist,
+    sendMail: (targets) => persist(null, undefined, undefined, targets),
     retryMail: (id) => persist(null, 'Email status updated', id),
     notify: setToast,
     switchView,

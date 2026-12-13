@@ -1,3 +1,4 @@
+import { validTemplate } from '../src/academic/mail-template'
 import { weightsValid } from '../src/academic/course-report'
 import { identityProblem } from '../src/academic/course-identity'
 import { validEmail } from '../src/academic/student-email'
@@ -81,7 +82,24 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
     dismissed.every((v) => text(v, 300)),
     'Invalid dismissed alerts.',
   )
+  check(
+    data.mailTemplate === undefined || validTemplate(data.mailTemplate),
+    'Invalid reminder template.',
+  )
   const courseById = distinct(courses, 'course')
+  check(
+    data.mailManual === undefined || typeof data.mailManual === 'boolean',
+    'Invalid delivery mode.',
+  )
+  if (data.mailCourses !== undefined) {
+    check(
+      Array.isArray(data.mailCourses) &&
+        (!data.emailEnabled || data.mailCourses.length > 0) &&
+        new Set(data.mailCourses).size === data.mailCourses.length &&
+        data.mailCourses.every((id) => courseById.has(id)),
+      'Choose valid courses for email delivery.',
+    )
+  }
   const studentById = distinct(students, 'student')
   const taskById = distinct(tasks, 'task')
   distinct(plans, 'plan')

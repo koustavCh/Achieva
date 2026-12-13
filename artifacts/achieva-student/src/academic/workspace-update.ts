@@ -20,6 +20,9 @@ export function workspaceUpdate(before: Data, after: Data): WorkspaceUpdate {
     'completed',
     'dismissed',
     'preferences',
+    'mailTemplate',
+    'mailManual',
+    'mailCourses',
   ] as const) {
     if (JSON.stringify(before[name]) !== JSON.stringify(after[name]))
       Object.assign(fields, { [name]: after[name] })

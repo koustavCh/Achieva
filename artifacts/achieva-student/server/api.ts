@@ -6,6 +6,7 @@ import {
   deliver,
   reconcile,
   recoverInterrupted,
+  readSelection,
   visibleMail,
   type Provider,
 } from './mail'
@@ -90,9 +91,11 @@ export async function handleApi(
     const profile = await requireProfile(request, env.DB, userId)
     const studentId = profile.studentId
     const retry = path === '/api/retry'
-    if (studentId && retry) throw new Problem('Only instructors can manage mail.', 403)
-    if (path !== '/api/state' && !retry) throw new Problem('Unknown endpoint.', 404)
-    if (retry ? request.method !== 'POST' : !['GET', 'PUT'].includes(request.method)) {
+    const sending = path === '/api/send'
+    const mailAction = retry || sending
+    if (studentId && mailAction) throw new Problem('Only instructors can manage mail.', 403)
+    if (path !== '/api/state' && !mailAction) throw new Problem('Unknown endpoint.', 404)
+    if (mailAction ? request.method !== 'POST' : !['GET', 'PUT'].includes(request.method)) {
       throw new Problem('Unsupported method.', 405)
     }
     const emailConfigured = configured(env)
@@ -132,7 +135,12 @@ export async function handleApi(
       if (state.mail.some((m) => m.status === 'queued'))
         throw new Problem('Email delivery is in progress. Refresh in a moment.', 409)
       const now = Date.now()
-      if (retry) {
+      const previousTemplate = JSON.stringify(state.data.mailTemplate)
+      const targets = sending ? readSelection(body.selection) : undefined
+      if (sending) {
+        if (Object.keys(body).some((key) => !['version', 'selection'].includes(key)))
+          throw new Problem('Invalid delivery request.')
+      } else if (retry) {
         if (typeof body.id !== 'string' || !body.id.trim())
           throw new Problem('Missing message ID.', 400)
       } else {
@@ -172,9 +180,10 @@ export async function handleApi(
       state.mail = reconcile(
         state.data,
         state.mail,
-        emailConfigured,
+        emailConfigured && previousTemplate === JSON.stringify(state.data.mailTemplate),
         retry ? (body.id as string) : undefined,
         now,
+        targets,
       )
       // Claim the outbox atomically with the data update. Losing writers never send.
       usedBytes = await writeStored(env.DB, userId, state)

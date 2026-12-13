@@ -1,0 +1,108 @@
+import { matchesMessage, type CourseScope } from './course-scope.ts'
+import { searchKey } from './student-identity.ts'
+import { localInput, type Course, type Mail, type Student, type Task } from './types.ts'
+
+export const mailLabels = {
+  preview: 'Preview',
+  waiting: 'Waiting',
+  queued: 'Queued',
+  sent: 'Accepted',
+  failed: 'Failed',
+} as const
+export const mailFields = {
+  created: ['Created', 'Oldest first', 'Newest first'],
+  student: ['Student name', 'A–Z', 'Z–A'],
+  course: ['Course code', 'A–Z', 'Z–A'],
+  task: ['Task title', 'A–Z', 'Z–A'],
+  kind: ['Task type', 'A–Z', 'Z–A'],
+  due: ['Task deadline', 'Earliest first', 'Latest first'],
+  status: ['Delivery status', 'A–Z', 'Z–A'],
+} as const
+export const mailPresets = {
+  'Newest first': { field: 'created', direction: 'desc' },
+  'Oldest first': { field: 'created', direction: 'asc' },
+  'Student A–Z': { field: 'student', direction: 'asc' },
+  'Course A–Z': { field: 'course', direction: 'asc' },
+  'Task A–Z': { field: 'task', direction: 'asc' },
+  'Earliest deadline': { field: 'due', direction: 'asc' },
+  'Status A–Z': { field: 'status', direction: 'asc' },
+} as const
+export type MailLevel = { field: keyof typeof mailFields; direction: 'asc' | 'desc' }
+export type MailOrder = keyof typeof mailPresets | MailLevel[]
+export type MailRow = { m: Mail; who?: Student; task?: Task; course?: Course }
+export const emptyFilters = {
+  query: '',
+  students: [] as string[],
+  tasks: [] as string[],
+  statuses: [] as string[],
+  from: '',
+  through: '',
+}
+export type MailFilters = typeof emptyFilters
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const key: Record<MailLevel['field'], (row: MailRow) => string | number | undefined> = {
+  created: (r) => Date.parse(r.m.createdAt),
+  student: (r) => r.who?.name ?? r.m.to,
+  course: (r) => r.course?.code,
+  task: (r) => r.task?.title,
+  kind: (r) => r.task?.kind,
+  due: (r) => r.task && Date.parse(r.task.due),
+  status: (r) => mailLabels[r.m.status],
+}
+export function mailRows(
+  mail: Mail[],
+  students: Map<string, Student>,
+  tasks: Map<string, Task>,
+  courses: Map<string, Course>,
+  scope: CourseScope,
+) {
+  return mail.flatMap((m) => {
+    const who = students.get(m.studentId),
+      task = tasks.get(m.taskId)
+    if (!matchesMessage(scope, who, task)) return []
+    return [{ m, who, task, course: task && courses.get(task.courseId) }]
+  })
+}
+export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder) {
+  const search = searchKey(filters.query)
+  const students = new Set(filters.students),
+    tasks = new Set(filters.tasks),
+    statuses = new Set(filters.statuses)
+  const filtered = rows.filter(({ m, who, task, course }) => {
+    if (
+      (students.size && !students.has(m.studentId)) ||
+      (tasks.size && !tasks.has(m.taskId)) ||
+      (statuses.size && !statuses.has(mailLabels[m.status]))
+    )
+      return false
+    if (filters.from || filters.through) {
+      const day = localInput(new Date(m.createdAt)).slice(0, 10)
+      if ((filters.from && day < filters.from) || (filters.through && day > filters.through))
+        return false
+    }
+    return (
+      !search ||
+      searchKey(
+        [who?.name, m.to, task?.title, task?.kind, course?.code, course?.name, m.subject].join(' '),
+      ).includes(search)
+    )
+  })
+  const levels: MailLevel[] = Array.isArray(order) ? [...order] : [mailPresets[order]]
+  if (!levels.some((l) => l.field === 'created')) levels.push(mailPresets['Newest first'])
+  return filtered.sort((a, b) => {
+    for (const { field, direction } of levels) {
+      const x = key[field](a),
+        y = key[field](b)
+      if (x === undefined || y === undefined) {
+        if (x !== y) return x === undefined ? 1 : -1
+        continue
+      }
+      const diff =
+        typeof x === 'number' && typeof y === 'number'
+          ? x - y
+          : collator.compare(String(x), String(y))
+      if (diff) return direction === 'asc' ? diff : -diff
+    }
+    return a.m.id.localeCompare(b.m.id)
+  })
+}

@@ -1,3 +1,8 @@
+import { mailLabels as labels, listMail, mailRows, emptyFilters, type MailOrder } from './mail-list'
+import { MailSettings } from './MailSettings'
+import { MailReview, deliveryBlock } from './MailReview'
+import { MailTemplateEditor } from './MailTemplateEditor'
+import { MailPickers, MailSort } from './MailFilters'
 import { deliveryCounts, deliveryExclusion, retryExpired } from './mail-policy'
 import { useEffect, useMemo, useState, useLayoutEffect, useRef } from 'react'
 import {
@@ -24,7 +29,7 @@ import { signalTaskLabels } from './signal-task-labels'
 import { signalId, signalLink } from './signal-link'
 import { CourseFilter } from './CourseFilter'
 import { searchKey, studentLabel } from './student-identity'
-import { includesCourse, matchesStudent, matchesMessage } from './course-scope'
+import { includesCourse, matchesStudent } from './course-scope'
 import {
   dateLabel,
   isAssigned,
@@ -51,13 +56,6 @@ import {
   type TaskState,
 } from './signal-list'
 const bands = { High: '60% or higher', Moderate: '30% to under 60%', Low: 'Under 30%' }
-const labels = {
-  preview: 'Preview',
-  waiting: 'Waiting',
-  queued: 'Queued',
-  sent: 'Accepted',
-  failed: 'Failed',
-}
 const pageSize = 12
 const keyFor = (risk: Pick<Risk, 'studentId' | 'taskId'>) =>
   JSON.stringify([risk.studentId, risk.taskId])
@@ -798,39 +796,44 @@ export function Emails() {
     scope,
     setCourseId,
     emailConfigured,
-    save,
+    version,
     busy,
     view,
     navigate,
     retryMail,
     risks,
   } = useWorkspace()
-  const [status, setStatus] = useState('')
+  const [filters, setFilters] = useState(emptyFilters)
+  const update = (patch: Partial<typeof emptyFilters>) => setFilters((f) => ({ ...f, ...patch }))
+  const [order, setOrder] = useState<MailOrder>('Newest first')
   const [selected, setSelected] = useState('')
-  const [query, setQuery] = useState('')
-  const [visible, showMore] = useListLimit(query, status)
+  const [visible, showMore] = useListLimit(JSON.stringify(filters), JSON.stringify(order))
+  const restricted = !!scope.ids.length || Object.values(filters).some((v) => v.length > 0)
+  const clear = () => {
+    setFilters(emptyFilters)
+    setCourseId('all')
+  }
+  const [editingTemplate, setEditingTemplate] = useState(false)
   const [config, setConfig] = useState(false)
-  const [confirm, setConfirm] = useState<'enable' | 'retry' | null>(null)
+  const [confirm, setConfirm] = useState(false)
+  const [review, setReview] = useState<Mail[] | null>(null)
+  const [checked, setChecked] = useState<string[]>([])
+  const selectionKey = JSON.stringify([scope, filters, order, version])
+  useLayoutEffect(() => {
+    setChecked([])
+    setReview(null)
+  }, [selectionKey])
   if (view !== 'instructor')
     return <Empty message="Email controls are available in the instructor workspace." />
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
   const courses = new Map(data.courses.map((c) => [c.id, c]))
   const { optedIn, eligible } = deliveryCounts(data.students)
-  const canEnable = emailConfigured && eligible > 0
+
   const enabled = data.emailEnabled && emailConfigured
-  const search = searchKey(query)
-  const filtered = mail
-    .flatMap((m) => {
-      if (status && m.status !== status) return []
-      const who = students.get(m.studentId)
-      const task = tasks.get(m.taskId)
-      if (!matchesMessage(scope, who, task)) return []
-      const course = task && courses.get(task.courseId)
-      const text = [m.to, m.subject, who?.name, task?.title, course?.code, course?.name].join(' ')
-      return searchKey(text).includes(search) ? [{ m, who, task, course }] : []
-    })
-    .sort((a, b) => Date.parse(b.m.createdAt) - Date.parse(a.m.createdAt))
+  const scoped = mailRows(mail, students, tasks, courses, scope)
+  const filtered = listMail(scoped, filters, order)
+  const taskLabel = signalTaskLabels(data.tasks, data.courses)
   const chosen = mail.find((m) => m.id === selected)
   const chosenTask = chosen && tasks.get(chosen.taskId)
   const pastDue = chosenTask && Date.parse(chosenTask.due) <= Date.now()
@@ -838,29 +841,27 @@ export function Emails() {
   const exclusion = recipient && deliveryExclusion(recipient)
   const expired = chosen && retryExpired(chosen, Date.now())
   const waiting = chosen?.status === 'waiting'
+  const currentRisk = chosen && risks.find((r) => keyFor(r) === keyFor(chosen))
+  const allowed = data.mailCourses
+  const outside = chosenTask && allowed && !allowed.includes(chosenTask.courseId)
   const canSubmit =
-    !expired &&
     chosen &&
-    (waiting || chosen.status === 'failed') &&
-    !chosen.retryBlocked &&
-    chosenTask &&
-    Date.parse(chosenTask.due) > Date.now() &&
+    chosen.status === 'failed' &&
     enabled &&
-    recipient &&
-    !exclusion &&
-    recipient.email === chosen.to &&
+    !deliveryBlock({ m: chosen, task: chosenTask, who: recipient }, allowed, Date.now()) &&
     !data.grades.some((g) => keyFor(g) === keyFor(chosen)) &&
     !data.completed[chosen.studentId]?.includes(chosen.taskId) &&
-    risks.some((r) => keyFor(r) === keyFor(chosen) && r.level === 'High')
-  const toggle = async (on: boolean) => {
-    const ok = await save(
-      (d) => {
-        d.emailEnabled = on
-      },
-      on ? 'Automatic email enabled' : 'Email previews only',
-    )
-    if (ok) setConfirm(null)
-  }
+    currentRisk?.level === 'High'
+  const shown = filtered.slice(0, visible)
+  const selectable = shown.filter(
+    (row) =>
+      (row.m.status === 'preview' || row.m.status === 'waiting') &&
+      (!enabled || !deliveryBlock(row, allowed, Date.now())),
+  )
+  const choices = new Set(selectable.map((row) => row.m.id))
+  const batch = selectable.filter((row) => checked.includes(row.m.id)).map((row) => row.m)
+  const picked = batch.map((m) => m.id)
+  const countAllowed = data.courses.filter((c) => !allowed || allowed.includes(c.id)).length
   return (
     <div className="sgPage">
       <div className="pageHead">
@@ -868,21 +869,45 @@ export function Emails() {
           <h1>Risk emails</h1>
           <p>Review study reminders for open tasks with a high risk estimate.</p>
         </div>
-        <button className="btn" onClick={() => setConfig(true)}>
-          <Settings2 size={17} /> Delivery settings
-        </button>
+        <div className="headActions">
+          <button className="btn" onClick={() => setEditingTemplate(true)}>
+            <FileText size={17} />
+            Email template
+          </button>
+          <button className="btn" onClick={() => setConfig(true)}>
+            <Settings2 size={17} /> Delivery settings
+          </button>
+        </div>
       </div>
+      {editingTemplate && (
+        <MailTemplateEditor
+          exampleId={filtered.find((row) => row.task)?.task?.id}
+          close={() => setEditingTemplate(false)}
+        />
+      )}
       <section className="panel sgBanner">
         <div className="sgMailIcon">
           {enabled ? <MailCheck size={23} /> : <MailIcon size={23} />}
         </div>
         <div>
-          <h2>{enabled ? 'Automatic email enabled' : 'Preview mode'}</h2>
+          <h2>
+            {enabled
+              ? data.mailManual
+                ? 'Manual delivery enabled'
+                : 'Automatic email enabled'
+              : 'Preview mode'}
+          </h2>
           <p>
             {enabled
-              ? 'Only opted-in students with real addresses can receive email.'
-              : 'New messages stay in this workspace. No email is sent.'}
-            {scope.ids.length > 0 && ' Delivery settings apply to all courses.'}
+              ? data.mailManual
+                ? 'Review and confirm each submission.'
+                : 'Instructor saves can send eligible reminders automatically.'
+              : 'New messages stay in this workspace. No email is sent.'}{' '}
+            {enabled &&
+              'Delivery covers ' +
+                countAllowed +
+                ' active ' +
+                (countAllowed === 1 ? 'course.' : 'courses.')}
           </p>
           <p>
             {eligible} {eligible === 1 ? 'eligible recipient' : 'eligible recipients'} across all
@@ -901,21 +926,50 @@ export function Emails() {
         </button>
       </section>
       <section className="panel sgPanel">
-        <div className="sgFilters">
-          <SearchBox label="Search recipients or tasks" value={query} change={setQuery} />
-          <CourseFilter className="sgCourseFilter" />
-          <select
-            aria-label="Delivery status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="">All statuses</option>
-            {Object.entries(labels).map(([code, label]) => (
-              <option key={code} value={code}>
-                {label}
-              </option>
-            ))}
-          </select>
+        <div className="sgFilters sgRiskFilters mailFilters">
+          <SearchBox
+            label="Search recipients or tasks"
+            value={filters.query}
+            change={(query) => update({ query })}
+          />
+          <MailPickers rows={scoped} filters={filters} update={update} />
+        </div>
+        <div className="sgLine mailSummary">
+          <span role="status">
+            {filtered.length} {filtered.length === 1 ? 'reminder' : 'reminders'}
+            {restricted ? ' of ' + mail.length : ''}
+          </span>
+          {restricted && filtered.length > 0 && (
+            <button className="textLink" onClick={clear}>
+              Clear filters
+            </button>
+          )}
+          {!!selectable.length && (
+            <div className="mailBatch">
+              {batch.length > 0 ? (
+                <button className="textLink" onClick={() => setChecked([])}>
+                  Clear selection
+                </button>
+              ) : (
+                <button
+                  className="textLink"
+                  onClick={() => setChecked(selectable.slice(0, 8).map((r) => r.m.id))}
+                >
+                  {selectable.length > 8
+                    ? 'Select first 8'
+                    : 'Select all shown (' + selectable.length + ')'}
+                </button>
+              )}
+              <button
+                className={batch.length ? 'btn primary' : 'btn'}
+                disabled={!batch.length}
+                onClick={() => setReview(batch)}
+              >
+                Review selected{batch.length ? ' (' + batch.length + '/8)' : ''}
+              </button>
+            </div>
+          )}
+          <MailSort value={order} change={setOrder} />
         </div>
         {filtered.length ? (
           <div className="tableWrap sgTable sgOutbox">
@@ -932,17 +986,46 @@ export function Emails() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.slice(0, visible).map(({ m, who, task, course }) => (
+                {shown.map(({ m, who, task, course }) => (
                   <tr key={m.id} onClick={() => setSelected(m.id)}>
                     <td className="sgStudent">
-                      <strong>{who?.name || 'Former student'}</strong>
-                      <small>{m.to}</small>
+                      <div className="mailSelect">
+                        <input
+                          type="checkbox"
+                          className="mailTick"
+                          aria-label={
+                            'Select ' +
+                            m.to +
+                            ' · ' +
+                            (course?.code ?? '') +
+                            ' · ' +
+                            (task?.title ?? 'Archived task')
+                          }
+                          checked={picked.includes(m.id)}
+                          disabled={
+                            !choices.has(m.id) || (!picked.includes(m.id) && picked.length >= 8)
+                          }
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            setChecked(
+                              e.target.checked
+                                ? [...picked, m.id]
+                                : picked.filter((id) => id !== m.id),
+                            )
+                          }
+                        />
+                        <span>
+                          <strong>{who?.name || 'Former student'}</strong>
+                          <small>{m.to}</small>
+                        </span>
+                      </div>
                     </td>
                     <td className="sgTask">
                       {task?.title || 'Archived task'}
                       {course && (
                         <small>
                           {course.code} · {task?.kind}
+                          {task && ' · ' + taskLabel(task).due}
                         </small>
                       )}
                     </td>
@@ -973,93 +1056,73 @@ export function Emails() {
                 ? 'No messages match these filters.'
                 : 'No messages yet. High signals for open tasks will appear here.'
             }
-            reset={
-              mail.length
-                ? () => {
-                    setCourseId('all')
-                    setQuery('')
-                    setStatus('')
-                  }
-                : undefined
-            }
+            reset={restricted ? clear : undefined}
           />
         )}
         <Summary total={filtered.length} shown={visible} show={showMore} />
         <aside className="sgNote">
           <Info size={17} />
-          On each save, Achieva checks open tasks with risk estimates of 60% or higher. Each student
-          can receive one reminder per task before its deadline. Accepted means the provider
-          accepted the email for delivery.
+          <details className="mailReview">
+            <summary>How reminders work</summary>
+            <p>
+              Achieva creates a preview when the estimated chance of scoring below 70% reaches 60%
+              for an assigned, ungraded and incomplete task. The calculation uses full precision and
+              a model fitted to synthetic examples.
+            </p>
+            <p>
+              Only opted-in students with valid addresses in allowed courses can receive reminders.
+              One accepted reminder per student and task is allowed before the deadline. Past-due
+              previews are for review only.
+            </p>
+            <p>
+              Manual delivery requires confirmation. Automatic delivery checks instructor saves, up
+              to eight messages at a time. Additional reminders wait for review. Viewing a page or
+              saving a template never sends email.
+            </p>
+            <p>
+              Accepted means the provider accepted the message for delivery. Inbox placement and
+              reading are unconfirmed.
+            </p>
+          </details>
         </aside>
       </section>
-      {config && !confirm && (
-        <Modal title="Delivery settings" onClose={() => setConfig(false)}>
-          <div className="sgDetail">
-            <p>Delivery settings apply to all courses. Filters only change the message list.</p>
-            <p>
-              Only open tasks with a high risk estimate and a future deadline qualify for email.
-              Past-due reminders are available for review only.
-            </p>
-            <h3>{emailConfigured ? 'Email provider configured' : 'Connect an email provider'}</h3>
-            {!emailConfigured && (
-              <p>
-                Set <code>RESEND_API_KEY</code> and <code>ALERT_FROM</code> in your private site’s
-                server environment. Use a verified sender address. Reload this page after
-                configuration.
-              </p>
-            )}
-            <p>
-              Enable email only for students who have agreed to receive reminders. Manage consent in
-              Students. Enabling delivery or adding consent can send eligible reminders immediately.
-              Demo users and placeholder addresses remain in preview mode.
-            </p>
-            <p>
-              Each save can send up to eight reminders. Review additional reminders under Waiting
-              and send them individually. The 23-hour retry window starts with the first attempt.
-              Emails include the task type and deadline and omit grades and risk scores.
-            </p>
-            <p className="sgFine">
-              {optedIn} opted in · {eligible} eligible across all courses. The risk model uses
-              synthetic data.
-            </p>
-            {eligible === 0 && (
-              <p>Record consent for a student with a valid, non-placeholder address in Students.</p>
-            )}
-            <div className="actions">
-              <button className="btn" disabled={busy} onClick={() => setConfig(false)}>
-                Close
-              </button>
-              {data.emailEnabled ? (
-                <button className="btn" disabled={busy} onClick={() => toggle(false)}>
-                  Disable email
-                </button>
-              ) : (
-                <button
-                  className="btn primary"
-                  disabled={busy || !canEnable}
-                  onClick={() => setConfirm('enable')}
-                >
-                  Enable email
-                </button>
-              )}
-            </div>
-          </div>
-        </Modal>
+      {config && <MailSettings close={() => setConfig(false)} />}
+      {review && (
+        <MailReview
+          batch={review}
+          close={() => setReview(null)}
+          done={() => {
+            setReview(null)
+            setSelected('')
+            setChecked([])
+          }}
+        />
       )}
-      {chosen && !confirm && (
+      {chosen && !confirm && !review && (
         <Modal title="Message details" onClose={() => setSelected('')}>
           <div className="sgDetail">
             <EmailStatus mail={chosen} task={chosenTask} />
             <p>
               To {chosen.to} · {dateLabel(chosen.createdAt)}
             </p>
+            {currentRisk && chosen.status !== 'sent' && chosen.status !== 'queued' && (
+              <div className="mailWhy">
+                <strong>Why this reminder?</strong>
+                <p>
+                  Achieva currently estimates a {percent(currentRisk)} chance of scoring below 70%
+                  on {chosenTask?.title}. The reminder threshold is 60%.
+                </p>
+                <p className="sgFine">
+                  {currentRisk.priorCount < 3 ? 'Limited grade history. ' : ''}This estimate uses
+                  synthetic training data. Only instructors see this explanation here.
+                </p>
+              </div>
+            )}
             <article className="sgMessage">
               <strong>{chosen.subject}</strong>
               <p>{chosen.body}</p>
             </article>
-            {chosen.status === 'preview' && (
-              <p className="sgFine">Preview only. No email has been sent.</p>
-            )}
+            {chosen.status === 'preview' && <p className="sgFine">No email has been sent.</p>}
             {waiting && !pastDue && !chosen.retryBlocked && (
               <p role="status">
                 This reminder exceeded the eight-message limit. It has never been sent. Review it
@@ -1069,6 +1132,9 @@ export function Emails() {
             )}
             {exclusion && chosen.status !== 'sent' && chosen.status !== 'queued' && (
               <p className="sgFine">{exclusion}</p>
+            )}
+            {outside && chosen.status !== 'sent' && (
+              <p>This course is outside the delivery settings.</p>
             )}
             {chosen.error && (
               <p role={chosen.status === 'failed' ? 'alert' : 'status'}>{chosen.error}</p>
@@ -1088,10 +1154,22 @@ export function Emails() {
               <button className="btn" onClick={() => setSelected('')}>
                 Close
               </button>
+              {(chosen.status === 'preview' || waiting) && (
+                <button className="btn primary" onClick={() => setReview([chosen])}>
+                  <MailIcon size={16} />{' '}
+                  {enabled &&
+                  !deliveryBlock(
+                    { m: chosen, who: recipient, task: chosenTask },
+                    allowed,
+                    Date.now(),
+                  )
+                    ? 'Review and send'
+                    : 'Review reminder'}
+                </button>
+              )}
               {canSubmit && (
-                <button className="btn primary" disabled={busy} onClick={() => setConfirm('retry')}>
-                  {waiting ? <MailIcon size={16} /> : <RotateCw size={16} />}
-                  {waiting ? 'Review and send' : 'Retry'}
+                <button className="btn primary" disabled={busy} onClick={() => setConfirm(true)}>
+                  <RotateCw size={16} /> Retry
                 </button>
               )}
             </div>
@@ -1099,48 +1177,27 @@ export function Emails() {
         </Modal>
       )}
       {confirm && (
-        <Modal
-          title={
-            confirm === 'enable'
-              ? 'Enable automatic email?'
-              : waiting
-                ? 'Send this reminder?'
-                : 'Retry this message?'
-          }
-          onClose={() => setConfirm(null)}
-        >
+        <Modal title="Retry this message?" onClose={() => setConfirm(false)}>
           <div className="sgDetail">
             <p>
-              {confirm === 'enable'
-                ? 'Enabling delivery can immediately email opted-in students across all courses about open high-risk tasks with future deadlines. Future saves can also send email.'
-                : canSubmit
-                  ? 'This will submit the message for delivery to ' + chosen.to + '.'
-                  : 'This reminder is no longer eligible for delivery.'}
+              {canSubmit && chosen
+                ? 'Send the same message to ' +
+                  chosen.to +
+                  ' again? Check the provider log first if the earlier delivery was uncertain.'
+                : 'This reminder is no longer eligible for delivery.'}
             </p>
             <div className="actions">
-              <button className="btn" disabled={busy} onClick={() => setConfirm(null)}>
+              <button className="btn" onClick={() => setConfirm(false)}>
                 Cancel
               </button>
               <button
                 className="btn primary"
-                disabled={busy || (confirm === 'enable' ? !canEnable : !canSubmit)}
+                disabled={busy || !canSubmit}
                 onClick={async () => {
-                  if (confirm === 'enable') {
-                    if (canEnable) await toggle(true)
-                  } else if (
-                    !canSubmit ||
-                    Date.parse(chosenTask.due) <= Date.now() ||
-                    retryExpired(chosen, Date.now())
-                  ) {
-                    setConfirm(null)
-                  } else if (await retryMail(chosen.id)) setConfirm(null)
+                  if (canSubmit && chosen && (await retryMail(chosen.id))) setConfirm(false)
                 }}
               >
-                {confirm === 'enable'
-                  ? 'Enable and send'
-                  : waiting
-                    ? 'Send reminder'
-                    : 'Send again'}
+                Send again
               </button>
             </div>
           </div>

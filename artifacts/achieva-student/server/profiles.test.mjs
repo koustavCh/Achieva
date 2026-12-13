@@ -182,6 +182,7 @@ test('student sessions cannot replace the workspace, alter academic records or o
   const token = (await login(learner)).token
   const full = await read(instructor)
   const personal = await read(token)
+  await api('send', 403, { token, body: { version: full.version, selection: [] } })
   await api('retry', 403, { token, body: { version: full.version, id: full.mail[0].id } })
   await api('state', 403, { token, body: { version: full.version, data: full.data } })
   for (const edit of [

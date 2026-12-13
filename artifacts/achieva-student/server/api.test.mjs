@@ -218,7 +218,7 @@ test('plans and alerts persist, completion and grades retire previews, roster de
   assert.deepEqual((await put(state)).mail, [])
 })
 
-test('opt-in, provider setup, sample safeguards, generic copy and permanent task deduplication', async (t) => {
+test('opt-in, provider setup, sample safeguards, course and task context and permanent task deduplication', async (t) => {
   const { call, put, provider, retry } = harness(t, true)
   let state = await call()
   state.data.emailEnabled = true
@@ -235,7 +235,12 @@ test('opt-in, provider setup, sample safeguards, generic copy and permanent task
   const sent = provider[0]
   assert.equal(sent.url, 'https://api.resend.com/emails')
   assert.deepEqual(JSON.parse(sent.body).to, ['person@fixture.school'])
-  assert.doesNotMatch(sent.body, /Test learner|Internal task name|Logic|20%/)
+  assert.doesNotMatch(sent.body, /Test learner|20%/)
+  const envelope = JSON.parse(sent.body)
+  assert.doesNotMatch(envelope.subject, /Internal task name|Logic|Test learner/)
+  assert.match(envelope.text, /C · Logic · Section A/)
+  assert.match(envelope.text, /Internal task name \(Exam\)/)
+  assert.equal(envelope.text, state.mail[0].body)
   assert.ok(sent.headers['Idempotency-Key'].includes(state.mail[0].id))
   await retry(state, 422)
   state.data.grades[0].points = 10
@@ -1112,4 +1117,303 @@ test('versioned course deletes protect nonempty sections, including archived his
   assert.equal(state.data.tasks.length, 2)
   await edit({ courses: [], tasks: [] }, [], 422)
   assert.deepEqual(state, await call())
+})
+
+test('template saves only refresh previews and leave accepted messages intact', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let state = await put({ ...(await call()), data: fixture() })
+  state.data.emailEnabled = true
+  state.data.students[0].emailOptIn = true
+  for (const style of ['plan', 'support', 'checkin']) {
+    state.data.mailTemplate = { style, note: '  Office hours\nThursday at noon.  ' }
+    state = await put(state)
+    assert.equal(provider.length, 0)
+    assert.match(state.mail[0].body, /Office hours\nThursday at noon\./)
+    assert.match(state.mail[0].body, /contact your instructor/i)
+    assert.match(state.mail[0].body, /09:00:00 UTC/)
+    assert.deepEqual((await call()).mail, state.mail)
+  }
+  const before = state.mail[0].body
+  state = await put(state)
+  assert.equal(provider.length, 1)
+  assert.equal(JSON.parse(provider[0].body).text, before)
+  state.data.mailTemplate.note = 'Changed'
+  state = await put(state)
+  assert.equal(state.mail[0].body, before)
+  assert.equal(state.mail[0].status, 'sent')
+  for (const invalid of [
+    null,
+    { style: 'other', note: '' },
+    { style: 'plan', note: 'X'.repeat(361) },
+    { style: 'checkin', note: 'abc\rdef' },
+    { style: 'support', note: '', sender: 'fake' },
+  ]) {
+    state.data.mailTemplate = invalid
+    await put(state, 422)
+  }
+  assert.equal(provider.length, 1)
+})
+
+test('failed reminders with a different template cannot reuse an old delivery key', async (t) => {
+  const { call, put, provider, fail, retry } = harness(t, true)
+  const data = fixture()
+  data.emailEnabled = true
+  data.students[0].emailOptIn = true
+  fail()
+  let state = await put({ ...(await call()), data })
+  const original = state.mail[0]
+  state.data.mailTemplate = { style: 'support', note: '' }
+  state = await put(state)
+  assert.equal(state.mail[0].retryBlocked, true)
+  assert.equal(state.mail[0].body, original.body)
+  await retry(state, 422)
+  assert.equal(provider.length, 1)
+})
+
+// Two sections with the same course code, task title and students. Identifying
+// rows by student or title alone would submit extra messages.
+function reviewedMailFixture() {
+  const data = fixture()
+  data.mailManual = true
+  data.emailEnabled = true
+  data.courses.push({ ...data.courses[0], id: 'section-b', section: 'B' })
+  data.students[0].courseIds.push('section-b')
+  data.students[0].emailOptIn = true
+  data.students.push({ ...data.students[0], id: 'peer', email: 'peer@fixture.school' })
+  data.tasks.push(
+    ...data.tasks.map((task) => ({ ...task, id: task.id + '-b', courseId: 'section-b' })),
+  )
+  data.grades = data.students.flatMap((s) =>
+    ['past', 'past-b'].map((taskId) => ({ studentId: s.id, taskId, points: 2 })),
+  )
+  return data
+}
+
+const selectedMail = (studentId, taskId, status = 'preview') => ({ studentId, taskId, status })
+const sendReviewed = (call, state, selection, status = 200) =>
+  call('POST', { version: state.version, selection }, 'a', status, '/api/send')
+
+test('manual delivery submits exactly the reviewed pairs and leaves other previews alone', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let state = await put({ ...(await call()), data: reviewedMailFixture() })
+  state.data.preferences['learner:target'] = '10'
+  state = await put(state)
+  assert.deepEqual(await call(), state)
+  assert.equal(state.mail.length, 4)
+  assert.equal(provider.length, 0)
+  const selection = [selectedMail('peer', 'new'), selectedMail('learner', 'new-b')]
+  const result = await sendReviewed(call, state, selection)
+  assert.equal(provider.length, 2)
+  for (const row of state.mail) {
+    const expected = selection.some((s) => s.studentId === row.studentId && s.taskId === row.taskId)
+    assert.equal(result.mail.find((m) => m.id === row.id).status, expected ? 'sent' : 'preview')
+    const attempted = provider.find((p) => p.headers['Idempotency-Key'] === 'achieva/' + row.id)
+    assert.equal(!!attempted, expected)
+    if (expected) {
+      const payload = JSON.parse(attempted.body)
+      assert.deepEqual(payload.to, [row.to])
+      assert.equal(payload.text, row.body)
+      assert.equal(payload.subject, row.subject)
+    }
+  }
+  await sendReviewed(call, state, selection, 409)
+  await sendReviewed(call, result, selection, 422)
+  const one = await sendReviewed(call, result, [selectedMail('learner', 'new')])
+  assert.equal(one.mail.filter((m) => m.status === 'sent').length, 3)
+  await put(one)
+  assert.equal(provider.length, 3)
+})
+
+test('invalid or stale selections reject the whole batch without changing the outbox', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let now = Date.parse('2030-01-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const data = reviewedMailFixture()
+  data.students[1].emailOptIn = false
+  data.tasks.find((task) => task.id === 'new-b').due = new Date(now + 1000).toISOString()
+  const state = await put({ ...(await call()), data })
+  const valid = selectedMail('learner', 'new')
+  const expiring = selectedMail('learner', 'new-b')
+  assert.equal(state.mail.length, 4)
+  now += 1000
+  for (const group of [
+    [],
+    [valid, valid],
+    [valid, null],
+    [valid, selectedMail('learner', 'unknown')],
+    [valid, selectedMail('peer', 'new')],
+    [valid, selectedMail('learner', 'past')],
+    [valid, expiring],
+    [{ ...valid, status: 'waiting' }],
+    [{ ...valid, status: 'failed' }],
+  ]) {
+    await sendReviewed(call, state, group, 422)
+  }
+  assert.equal((await call()).version, state.version)
+  assert.equal(provider.length, 0)
+  await sendReviewed(call, state, [valid])
+  assert.equal(provider.length, 1)
+})
+
+test('course restrictions protect manual sends, automatic delivery and later retries', async (t) => {
+  const { call, put, fail, succeed, provider } = harness(t, true)
+  const data = reviewedMailFixture()
+  data.mailCourses = ['c']
+  let state = await put({ ...(await call()), data })
+  const first = selectedMail('learner', 'new')
+  const other = selectedMail('learner', 'new-b')
+  await sendReviewed(call, state, [first, other], 422)
+  assert.equal(provider.length, 0)
+  fail()
+  state = await sendReviewed(call, state, [first])
+  const failure = state.mail.find((m) => m.status === 'failed')
+  assert.ok(failure)
+  succeed()
+  state.data.mailCourses = ['section-b']
+  state.data.mailManual = false
+  state = await put(state)
+  assert.equal(provider.length, 3)
+  assert.ok(provider.slice(1).every((p) => JSON.parse(p.body).text.includes('Section B')))
+  assert.equal(
+    state.mail.find((m) => m.studentId === 'peer' && m.taskId === 'new').status,
+    'preview',
+  )
+  const retry = (status) =>
+    call('POST', { id: failure.id, version: state.version }, 'a', status, '/api/retry')
+  await retry(422)
+  assert.equal(provider.length, 3)
+  state.data.mailCourses = ['c']
+  state.data.mailManual = true
+  state = await put(state)
+  await retry(200)
+  assert.equal(provider.length, 4)
+  assert.equal(provider[0].headers['Idempotency-Key'], provider[3].headers['Idempotency-Key'])
+  assert.equal(provider[0].body, provider[3].body)
+})
+
+test('reviewed sends require enabled delivery and a configured provider at submission', async (t) => {
+  const { call, put, provider, env } = harness(t, true)
+  const data = reviewedMailFixture()
+  data.emailEnabled = false
+  let state = await put({ ...(await call()), data })
+  const group = [selectedMail('learner', 'new')]
+  await sendReviewed(call, state, group, 422)
+  state.data.emailEnabled = true
+  for (const mailCourses of [[], ['unknown'], ['c', 'c']]) {
+    await put({ ...state, data: { ...state.data, mailCourses } }, 422)
+  }
+  state = await put(state)
+  delete env.RESEND_API_KEY
+  await sendReviewed(call, state, group, 422)
+  assert.equal(provider.length, 0)
+})
+
+test('manual cap is eight distinct pairs, automatic overflow supports group review', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const data = reviewedMailFixture()
+  for (let i = 0; i < 4; i++) {
+    data.tasks.push({ ...data.tasks[1], id: 'exam-' + i })
+  }
+  let state = await put({ ...(await call()), data })
+  const group = state.mail.map((m) => selectedMail(m.studentId, m.taskId, m.status))
+  assert.equal(group.length, 12)
+  await sendReviewed(call, state, group.slice(0, 9), 422)
+  assert.equal(provider.length, 0)
+  state = await sendReviewed(call, state, group.slice(0, 8))
+  assert.equal(provider.length, 8)
+  assert.equal(state.mail.filter((m) => m.status === 'preview').length, 4)
+  state.data.mailManual = false
+  for (let i = 4; i < 8; i++) {
+    state.data.tasks.push({ ...data.tasks[1], id: 'exam-' + i })
+  }
+  state = await put(state)
+  assert.equal(provider.length, 16)
+  const waiting = state.mail.filter((m) => m.status === 'waiting')
+  assert.equal(waiting.length, 4)
+  state = await sendReviewed(
+    call,
+    state,
+    waiting.slice(0, 2).map((m) => selectedMail(m.studentId, m.taskId, m.status)),
+  )
+  assert.equal(provider.length, 18)
+  assert.equal(state.mail.filter((m) => m.status === 'waiting').length, 2)
+})
+
+test('simultaneous reviewed requests claim only the winning batch', async (t) => {
+  const { call, put, env, provider } = harness(t, true)
+  const state = await put({ ...(await call()), data: reviewedMailFixture() })
+  const selection = [selectedMail('learner', 'new'), selectedMail('peer', 'new-b')]
+  const request = () =>
+    handleApi(
+      new Request('https://test.invalid/api/send', {
+        method: 'POST',
+        headers: profileHeader('a'),
+        body: JSON.stringify({ version: state.version, selection }),
+      }),
+      env,
+      'a',
+      'Owner',
+    )
+  const responses = await Promise.all([request(), request()])
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409])
+  assert.equal(provider.length, 2)
+  assert.equal((await call()).mail.filter((m) => m.status === 'sent').length, 2)
+})
+
+test('only an instructor can submit a reviewed batch and only the server chooses content', async (t) => {
+  const { call, put, provider, db } = harness(t, true)
+  const state = await put({ ...(await call()), data: reviewedMailFixture() })
+  const choice = selectedMail('peer', 'new')
+  for (const extra of [{ to: 'other@fixture.school' }, { body: 'unreviewed' }]) {
+    await sendReviewed(call, state, [{ ...choice, ...extra }], 422)
+    await call(
+      'POST',
+      { version: state.version, selection: [choice], ...extra },
+      'a',
+      422,
+      '/api/send',
+    )
+  }
+  db.prepare(
+    "UPDATE profile_sessions SET role='student', student_id='st-01' WHERE owner_id='a'",
+  ).run()
+  await sendReviewed(call, state, [choice], 403)
+  assert.equal(provider.length, 0)
+})
+
+test('changing only the case of a recipient preserves the failed or waiting claim and retry body', async (t) => {
+  const { provider } = harness(t, true)
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.emailEnabled = true
+  const [preview] = reconcile(data, [], false)
+  data.students[0].email = 'Person@fixture.school'
+  for (const status of ['failed', 'waiting']) {
+    const [entry] = reconcile(data, [{ ...preview, status }], true)
+    assert.equal(entry.status, status)
+    assert.equal(entry.id, preview.id)
+    const [claim] = reconcile(data, [entry], true, entry.id)
+    assert.equal(claim.status, 'queued')
+    assert.equal(claim.id, preview.id)
+    if (status === 'failed') assert.equal(claim.to, preview.to)
+    await deliver(claim, { RESEND_API_KEY: 'fixture', ALERT_FROM: 'qa@fixture.school' })
+  }
+  assert.equal(provider.length, 2)
+})
+
+test('a retry reservation crossing 23 hours stops before the provider', async (t) => {
+  const { provider, env } = harness(t, true)
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.emailEnabled = true
+  const first = Date.parse('2030-01-01T00:00Z')
+  const expiry = first + 23 * 3600000
+  const [preview] = reconcile(data, [], false, undefined, first)
+  const [claim] = reconcile(data, [{ ...preview, status: 'failed' }], true, preview.id, expiry - 1)
+  assert.equal(claim.status, 'queued')
+  t.mock.method(Date, 'now', () => expiry)
+  await deliver(claim, env)
+  assert.equal(claim.status, 'failed')
+  assert.match(claim.error, /retry window/)
+  assert.equal(provider.length, 0)
 })

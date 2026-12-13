@@ -1,3 +1,4 @@
+import { mailPair as pair, openHighRisks } from './mail-policy.ts'
 import { profileHeaders } from './profile-client.ts'
 import type { Data, Mail, Risk, State, Task } from './types.ts'
 
@@ -14,23 +15,10 @@ export function nextWorkspaceTick(tasks: Task[], now: number) {
   return next
 }
 
-const pair = ({ studentId, taskId }: Pick<Risk, 'studentId' | 'taskId'>) =>
-  JSON.stringify([studentId, taskId])
-
 // Mirrors the open-task criterion used by the outbox. Accepted receipts can
 // remain in history after a task closes and also satisfy a current high risk.
 export function previewsMatch(data: Data, risks: Risk[], mail: Mail[]) {
-  const graded = new Set(data.grades.map(pair))
-  const open = new Set(
-    risks
-      .filter(
-        (r) =>
-          r.level === 'High' &&
-          !graded.has(pair(r)) &&
-          !data.completed[r.studentId]?.includes(r.taskId),
-      )
-      .map(pair),
-  )
+  const open = new Set(openHighRisks(data, risks).map(pair))
   for (const entry of mail) {
     if (!open.delete(pair(entry)) && entry.status !== 'sent') return false
   }

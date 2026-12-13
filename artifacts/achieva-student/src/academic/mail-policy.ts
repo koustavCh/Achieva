@@ -1,4 +1,5 @@
-import type { Mail, Student } from './types.ts'
+import { riskBand } from './risk.ts'
+import type { Mail, Student, Risk, Data } from './types.ts'
 import { validEmail } from './student-email.ts'
 
 // A valid roster address can still be a placeholder. Share the same exclusions
@@ -28,4 +29,20 @@ export function deliveryCounts(students: Student[]) {
 // A reminder waiting for its first attempt has no provider retry window yet.
 export function retryExpired(mail: Mail, now: number) {
   return mail.status === 'failed' && !(now - Date.parse(mail.createdAt) < 23 * 3_600_000)
+}
+
+// calculateRisks already limits its output to assigned work in active courses.
+// Keep overdue high-risk pairs available for review. Delivery independently
+// requires a strictly future deadline, even after a successful database claim.
+export const mailPair = ({ studentId, taskId }: Pick<Mail, 'studentId' | 'taskId'>) =>
+  JSON.stringify([studentId, taskId])
+export function openHighRisks(data: Pick<Data, 'grades' | 'completed'>, risks: Risk[]) {
+  const graded = new Set(data.grades.map(mailPair))
+  return risks.filter(
+    (r) =>
+      Number.isFinite(r.probability) &&
+      riskBand(r.probability) === 'High' &&
+      !graded.has(mailPair(r)) &&
+      !data.completed[r.studentId]?.includes(r.taskId),
+  )
 }

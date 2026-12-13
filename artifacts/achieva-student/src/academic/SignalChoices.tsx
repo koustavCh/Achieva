@@ -2,13 +2,18 @@ import { useState } from 'react'
 import { GradePopover } from './GradePicker'
 
 type Props<T extends string> = {
-  label: 'Task type' | 'Task status'
+  label: 'Task type' | 'Task status' | 'Delivery status'
   options: readonly T[]
   selected: T[]
   change: (next: T[]) => void
 }
 const name = (s: string) => (s === 'Open' ? 'Open tasks' : s)
-const all = (label: string) => (label === 'Task type' ? 'All task types' : 'All tasks')
+const all = (label: string) =>
+  label === 'Task type'
+    ? 'All task types'
+    : label === 'Delivery status'
+      ? 'All statuses'
+      : 'All tasks'
 export function SignalChoices<T extends string>(props: Props<T>) {
   const { label, selected, options } = props
   const noun = label === 'Task type' ? 'types' : 'statuses'

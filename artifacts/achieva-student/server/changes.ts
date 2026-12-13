@@ -10,6 +10,9 @@ const writable = new Set([
   'completed',
   'dismissed',
   'preferences',
+  'mailTemplate',
+  'mailManual',
+  'mailCourses',
   'emailEnabled',
 ])
 // The caller checks the base version first and validates the whole result after merging.

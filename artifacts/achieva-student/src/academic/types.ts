@@ -69,6 +69,9 @@ export type Data = {
   completed: Record<string, string[]>
   dismissed: string[]
   preferences: Record<string, string>
+  mailTemplate?: import('./mail-template.ts').MailTemplate
+  mailManual?: boolean
+  mailCourses?: string[]
   emailEnabled: boolean
 }
 export type Risk = {
@@ -105,6 +108,7 @@ export type Mail = {
   error?: string
   retryBlocked?: boolean
 }
+export type MailTarget = Pick<Mail, 'studentId' | 'taskId'> & { status: 'preview' | 'waiting' }
 export type Profile = { role: View; studentId: string; expiresAt: number }
 export type State = {
   profile: Profile
@@ -125,6 +129,7 @@ export type Workspace = State & {
   courseId: string
   setCourseId: (id: string) => void
   risks: Risk[]
+  sendMail: (targets: MailTarget[]) => Promise<boolean>
   retryMail: (id: string) => Promise<boolean>
   save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
   busy: boolean

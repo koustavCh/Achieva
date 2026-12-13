@@ -14,6 +14,10 @@ export function removeEmptyCourse(data: Data, id: string) {
   if (!data.courses.some((c) => c.id === id)) throw Error('This course no longer exists.')
   if (Object.values(sectionDependencies(data, id)).some(Boolean))
     throw Error('Archive this section to keep its records.')
+  if (data.mailCourses?.includes(id)) {
+    data.mailCourses = data.mailCourses.filter((c) => c !== id)
+    if (!data.mailCourses.length) data.emailEnabled = false
+  }
   data.courses = data.courses.filter((c) => c.id !== id)
   for (const k of Object.keys(data.preferences)) {
     if (k.endsWith(':favorite:' + id) || k.endsWith(':circle:' + id)) delete data.preferences[k]

@@ -205,7 +205,13 @@ export function CourseActions({
     const ok = await save(
       (d) => {
         if (deleting) removeEmptyCourse(d, course.id)
-        else d.courses.find((c) => c.id === course.id)!.archived = archiving
+        else {
+          d.courses.find((c) => c.id === course.id)!.archived = archiving
+          if (archiving && d.mailCourses?.includes(course.id)) {
+            d.mailCourses = d.mailCourses.filter((id) => id !== course.id)
+            if (!d.mailCourses.length) d.emailEnabled = false
+          }
+        }
       },
       deleting ? 'Course deleted' : archiving ? 'Course archived' : 'Course restored',
     )
@@ -259,8 +265,10 @@ export function CourseActions({
                     ? 'Only an empty section can be deleted. Archive this course to keep all its records.'
                     : 'This permanently deletes the empty section. This cannot be undone.'
                   : archiving
-                    ? 'Keep the full roster, grades and study records. This section will leave active dashboards, grading, risk checks and alerts. You can restore it under Archived courses.'
-                    : 'This section will return to active course lists. Risk checks and alerts will resume, including eligible emails if delivery is enabled.'}
+                    ? 'Keep the full roster, grades and study records. This section will leave active dashboards, grading, risk checks and alerts. You can restore it under Archived courses. This also removes the section from any saved delivery selection.'
+                    : catalog.mailCourses && !catalog.mailCourses.includes(course.id)
+                      ? 'Risk checks and alerts will resume. To send emails for this section, select it again in Delivery settings.'
+                      : 'This section will return to active course lists. Risk checks and alerts will resume. Automatic email can also resume if enabled.'}
               </p>
               <div className="actions">
                 <button className="btn" onClick={close}>
