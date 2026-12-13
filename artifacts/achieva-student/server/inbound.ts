@@ -1,7 +1,7 @@
 import type { InboxMessage, InboxSummary } from '../src/academic/inbox-types'
 import { object, Problem, validEmail } from './validation'
 
-export type InboundMessage = Omit<InboxMessage, 'replies'> & {
+export type InboundMessage = Omit<InboxMessage, 'replies' | 'pending'> & {
   messageId: string
   references: string
 }

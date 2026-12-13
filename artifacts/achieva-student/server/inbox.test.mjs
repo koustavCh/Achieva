@@ -66,6 +66,7 @@ async function setup(t) {
     readStatus: 200,
     sendStatus: 200,
     receipt: 'fixture-receipt',
+    loseReceipt: false,
   }
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const request = new Request(url, init)
@@ -80,6 +81,7 @@ async function setup(t) {
     }
     if (request.url === 'https://api.resend.com/emails' && request.method === 'POST') {
       provider.sends.push({ headers: request.headers, data: await request.json() })
+      if (provider.loseReceipt) throw new TypeError('Disconnected after the provider accepted mail')
       return Response.json(
         provider.sendStatus === 200 ? { id: provider.receipt } : { error: 'internal-diagnostics' },
         { status: provider.sendStatus },
@@ -106,13 +108,14 @@ async function setup(t) {
     const result = await response.json()
     assert.ok(!JSON.stringify(result).includes(key))
     assert.ok(!JSON.stringify(result).includes(wrapKey))
-    assert.equal(response.status, status, path + ': ' + (result.error ?? response.status))
+    const expected = Array.isArray(status) ? status : [status]
+    assert.ok(expected.includes(response.status), path + ': ' + (result.error ?? response.status))
     assert.equal(response.headers.get('cache-control'), 'private, no-store')
     assert.doesNotMatch(
       JSON.stringify(result),
       /internal-diagnostics|internal-header|private HTML|read-fixture|send-fixture/,
     )
-    if (status >= 400) assert.deepEqual(Object.keys(result), ['error'])
+    if (response.status >= 400) assert.deepEqual(Object.keys(result), ['error'])
     return result
   }
 
@@ -285,6 +288,95 @@ test('failed or unconfirmed replies never appear sent and retries reuse one prov
   assert.ok(keys[0] && keys.every((key) => key === keys[0]))
 })
 
+test('a lost receipt survives reopening and only the original reviewed reply can be retried', async (t) => {
+  const { api, send, provider, env, learner, db } = await setup(t)
+  provider.loseReceipt = true
+  await send(reply, 502)
+  provider.loseReceipt = false
+  await api('logout', 200, { body: {} })
+  const { token } = await openProfile(env.DB, 'owner', 'instructor', '')
+  await api(thread, 403, { token: learner.token })
+  const listing = (await api('inbox', 200, { token })).messages[0]
+  assert.equal(listing.pending, true)
+  assert.equal(listing.replied, false)
+  assert.ok(!JSON.stringify(listing).includes(requestId))
+  const reopened = await api(thread, 200, { token })
+  assert.deepEqual(reopened.replies, [])
+  const { created_at: created } = db.prepare('SELECT created_at FROM inbox_replies').get()
+  assert.deepEqual(reopened.pending, [
+    {
+      ...reply,
+      createdAt: new Date(created).toISOString(),
+      retryUntil: new Date(created + 23 * 3600_000).toISOString(),
+    },
+  ])
+  const fresh = { ...reply, body: '  ' + reply.body + '\n', requestId: crypto.randomUUID() }
+  await api(thread + '/reply', 409, { token, body: fresh })
+  assert.equal(provider.sends.length, 1)
+  const saved = reopened.pending[0]
+  const retry = { requestId: saved.requestId, to: saved.to, body: saved.body }
+  const accepted = await api(thread + '/reply', 200, { token, body: retry })
+  assert.equal(provider.sends.length, 2)
+  const [initial, repeated] = provider.sends
+  const originalKey = initial.headers.get('idempotency-key')
+  assert.ok(originalKey)
+  assert.equal(repeated.headers.get('idempotency-key'), originalKey)
+  assert.deepEqual(repeated.data, initial.data)
+  const after = await api(thread, 200, { token })
+  assert.deepEqual(after.replies, [accepted])
+  assert.deepEqual(after.pending, [])
+  assert.equal((await api('inbox', 200, { token })).messages[0].pending, false)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 1)
+})
+
+test('simultaneous fresh IDs for identical replies cannot both reach the provider', async (t) => {
+  const { api, send, provider, db } = await setup(t)
+  // Either tab can win the database reservation.
+  const results = await Promise.all([
+    send(reply, [200, 409]),
+    send({ ...reply, requestId: crypto.randomUUID() }, [200, 409]),
+  ])
+  assert.equal(results.filter((r) => r.error).length, 1)
+  assert.equal(provider.sends.length, 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 1)
+  assert.deepEqual(
+    (await api(thread)).replies,
+    results.filter((r) => !r.error),
+  )
+})
+
+test('an accepted reply blocks recomposition but permits a distinct follow-up', async (t) => {
+  const { api, send, provider } = await setup(t)
+  const sent = await send()
+  await send({ ...reply, requestId: crypto.randomUUID() }, 409)
+  assert.deepEqual(await send(), sent)
+  assert.equal(provider.sends.length, 1)
+  const followUp = { ...reply, body: 'The session starts at noon.', requestId: crypto.randomUUID() }
+  await send(followUp)
+  assert.equal(provider.sends.length, 2)
+  assert.equal((await api(thread)).replies.length, 2)
+})
+
+test('an unresolved reply is hidden from other mailboxes and cannot block their own replies', async (t) => {
+  const { api, env, provider, send } = await setup(t)
+  provider.loseReceipt = true
+  await send(reply, 502)
+  provider.loseReceipt = false
+  const original = env.ALERT_FROM
+  const alternate = 'second@notify.example.org'
+  env.ALERT_FROM = alternate
+  provider.message.to = [alternate]
+  assert.equal((await api('inbox')).messages[0].pending, false)
+  assert.deepEqual((await api(thread)).pending, [])
+  await send({ ...reply, requestId: crypto.randomUUID() })
+  env.ALERT_FROM = original
+  provider.message.to = [mailbox]
+  const originalThread = await api(thread)
+  assert.deepEqual(originalThread.replies, [])
+  assert.equal(originalThread.pending[0].requestId, requestId)
+  assert.equal(provider.sends.length, 2)
+})
+
 test('provider read errors preserve reminder access and reveal no provider diagnostics', async (t) => {
   const { api, provider, send } = await setup(t)
   provider.readStatus = 403
@@ -379,6 +471,22 @@ test('expired ambiguous deliveries require a provider check instead of blind rep
   )
   provider.sendStatus = 200
   await send(reply, 409)
+  assert.equal(provider.sends.length, 1)
+})
+
+test('an expired pending reply remains visible and blocks a newly composed duplicate', async (t) => {
+  const { api, send, db, provider } = await setup(t)
+  provider.loseReceipt = true
+  await send(reply, 502)
+  provider.loseReceipt = false
+  db.prepare('UPDATE inbox_replies SET created_at = ? WHERE request_id = ?').run(
+    Date.now() - 24 * 3600_000,
+    requestId,
+  )
+  const pending = (await api(thread)).pending
+  assert.equal(pending.length, 1)
+  assert.ok(Date.parse(pending[0].retryUntil) < Date.now())
+  await send({ ...reply, requestId: crypto.randomUUID() }, 409)
   assert.equal(provider.sends.length, 1)
 })
 

@@ -1,5 +1,5 @@
 import { riskBand } from './risk.ts'
-import type { Mail, Student, Risk, Data } from './types.ts'
+import type { Course, Mail, Student, Risk, Data } from './types.ts'
 import { validEmail } from './student-email.ts'
 
 // A valid roster address can still be a placeholder. Share the same exclusions
@@ -18,11 +18,16 @@ export function deliveryExclusion(student: Student) {
   return null
 }
 
-export function deliveryCounts(students: Student[]) {
+// Consent belongs to a student even when their last course is archived.
+// Eligibility additionally requires an enrollment in the active set being counted.
+export function deliveryCounts(students: Student[], courses: Pick<Course, 'id' | 'archived'>[]) {
+  const active = new Set(courses.filter((c) => !c.archived).map((c) => c.id))
   const optedIn = students.filter((s) => s.emailOptIn)
   return {
     optedIn: optedIn.length,
-    eligible: optedIn.filter((s) => deliveryExclusion(s) === null).length,
+    eligible: optedIn.filter(
+      (s) => s.courseIds.some((id) => active.has(id)) && deliveryExclusion(s) === null,
+    ).length,
   }
 }
 

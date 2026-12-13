@@ -14,6 +14,7 @@ type StoredReply = {
   created_at: number
   sent_at: number | null
 }
+const retryWindow = 23 * 3600_000
 const uuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
 const reply = (r: StoredReply): InboxReply => ({
@@ -52,18 +53,19 @@ async function list(box: Mailbox, key: string, after?: string): Promise<InboxPag
     const placeholders = ids.map(() => '?').join(',')
     const result = await db
       .prepare(
-        'SELECT message_id, 0 AS replied FROM inbox_reads WHERE owner_id=? AND mailbox=? AND message_id IN (' +
+        'SELECT message_id, 0 AS status FROM inbox_reads WHERE owner_id=? AND mailbox=? AND message_id IN (' +
           placeholders +
-          ') UNION SELECT message_id, 1 AS replied FROM inbox_replies WHERE owner_id=? AND mailbox=? AND sent_at IS NOT NULL AND message_id IN (' +
+          ') UNION SELECT message_id, CASE WHEN sent_at IS NULL THEN 2 ELSE 1 END AS status FROM inbox_replies WHERE owner_id=? AND mailbox=? AND message_id IN (' +
           placeholders +
           ')',
       )
       .bind(owner, address, ...ids, owner, address, ...ids)
       .all()
-    const flags = result.results as { message_id: string; replied: number }[]
+    const flags = result.results as { message_id: string; status: number }[]
     for (const message of messages) {
       message.read = flags.some((flag) => flag.message_id === message.id)
-      message.replied = flags.some((flag) => flag.message_id === message.id && flag.replied)
+      message.replied = flags.some((flag) => flag.message_id === message.id && flag.status === 1)
+      message.pending = flags.some((flag) => flag.message_id === message.id && flag.status === 2)
     }
   }
   return { mailbox: address, messages, next }
@@ -79,13 +81,29 @@ async function detail(box: Mailbox, key: string, id: string) {
       .first(),
     db
       .prepare(
-        'SELECT request_id, recipient, body, sent_at FROM inbox_replies WHERE owner_id=? AND mailbox=? AND message_id=? AND sent_at IS NOT NULL ORDER BY sent_at',
+        'SELECT request_id, recipient, body, created_at, sent_at FROM inbox_replies WHERE owner_id=? AND mailbox=? AND message_id=? ORDER BY COALESCE(sent_at, created_at)',
       )
       .bind(owner, address, id)
       .all(),
   ])
-  const replies = (rows.results as StoredReply[]).map(reply)
-  return { ...message, read: !!read || !!replies.length, replied: !!replies.length, replies }
+  const attempts = rows.results as StoredReply[]
+  const replies = attempts.filter((r) => r.sent_at !== null).map(reply)
+  const pending = attempts
+    .filter((r) => r.sent_at === null)
+    .map((r) => ({
+      requestId: r.request_id,
+      to: r.recipient,
+      body: r.body,
+      createdAt: new Date(r.created_at).toISOString(),
+      retryUntil: new Date(r.created_at + retryWindow).toISOString(),
+    }))
+  return {
+    ...message,
+    read: !!read || !!attempts.length,
+    replied: !!replies.length,
+    replies,
+    pending,
+  }
 }
 
 async function dispatch(env: Provider, message: InboundMessage, item: StoredReply) {
@@ -162,9 +180,9 @@ async function send(
         'This request already belongs to another reply. Open the message again.',
         409,
       )
-    if (!row.sent_at && Date.now() - row.created_at > 23 * 3600_000)
+    if (!row.sent_at && Date.now() - row.created_at >= retryWindow)
       throw new Problem(
-        'The safe retry period ended. Check the provider log before sending another reply.',
+        'The safe retry period ended. Check the provider log before sending any follow-up.',
         409,
       )
   }
@@ -179,14 +197,46 @@ async function send(
     throw new Problem(
       'The reply address is unavailable or has changed. Refresh and review it again.',
     )
-  await db
-    .prepare(
-      'INSERT OR IGNORE INTO inbox_replies (owner_id,mailbox,request_id,message_id,recipient,body,created_at) VALUES (?,?,?,?,?,?,?)',
-    )
-    .bind(owner, address, requestId, id, to, body.trim(), Date.now())
-    .run()
+  // One atomic check and insert also covers two different browser tabs
+  // submitting a newly composed copy of the same reply. An unresolved attempt
+  // never becomes safe to replay just because the provider's key has expired.
+  const now = Date.now()
+  if (!existing) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO inbox_replies
+        (owner_id, mailbox, request_id, message_id, recipient, body, created_at)
+       SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
+        SELECT 1 FROM inbox_replies
+         WHERE owner_id=? AND mailbox=? AND message_id=?
+           AND recipient=? COLLATE NOCASE
+           AND replace(body, char(13)||char(10), char(10))=?
+           AND (sent_at IS NULL OR sent_at>?)
+       )`,
+      )
+      .bind(
+        owner,
+        address,
+        requestId,
+        id,
+        to,
+        body.trim(),
+        now,
+        owner,
+        address,
+        id,
+        to,
+        body.trim().replace(/\r\n/g, '\n'),
+        now - retryWindow,
+      )
+      .run()
+  }
   const reserved = await find()
-  if (!reserved) throw new Problem('Could not save the reply. Try again.', 503)
+  if (!reserved)
+    throw new Problem(
+      'An identical reply is already recorded. Refresh the thread to see its status or retry the original attempt.',
+      409,
+    )
   check(reserved)
   if (reserved.sent_at) return reply(reserved)
   // One durable reservation and one provider idempotency key per reviewed

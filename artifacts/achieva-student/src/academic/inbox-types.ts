@@ -8,6 +8,7 @@ export interface InboxSummary {
   attachmentCount: number
   read?: boolean
   replied?: boolean
+  pending?: boolean
 }
 export interface InboxPage {
   messages: InboxSummary[]
@@ -20,7 +21,12 @@ export interface InboxReply {
   to: string
   sentAt: string
 }
-export interface InboxMessage extends InboxSummary {
+export interface PendingReply extends Pick<InboxReply, 'requestId' | 'to' | 'body'> {
+  createdAt: string
+  retryUntil: string
+}
+export interface InboxMessage extends Omit<InboxSummary, 'pending'> {
+  pending: PendingReply[]
   text: string
   truncated: boolean
   attachments: { name: string; size: number | null }[]

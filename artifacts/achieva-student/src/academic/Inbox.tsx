@@ -24,7 +24,8 @@ type Draft = {
   text: string
   attempt?: Pick<InboxReply, 'requestId' | 'body' | 'to'>
 }
-const subjectOf = (message: InboxSummary) => message.subject.trim() || '(No subject)'
+const subjectOf = (message: Pick<InboxSummary, 'subject'>) =>
+  message.subject.trim() || '(No subject)'
 const messagePath = (id: string) => '/api/inbox/' + encodeURIComponent(id)
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'Check your connection and try again.'
@@ -102,13 +103,15 @@ function Mailbox() {
     return () => controller.abort()
   }, [load, inboxRequest])
 
-  function updateSummary(id: string, replied: boolean) {
+  function updateSummary(id: string, replied: boolean, pending: boolean) {
     setPage(
       (previous) =>
         previous && {
           ...previous,
           messages: previous.messages.map((item) =>
-            item.id === id ? { ...item, read: true, replied: replied || item.replied } : item,
+            item.id === id
+              ? { ...item, read: true, replied: replied || item.replied, pending }
+              : item,
           ),
         },
     )
@@ -206,9 +209,13 @@ function Mailbox() {
                   <span className="ibSubject">
                     <bdi>{subjectOf(item)}</bdi>
                   </span>
-                  {(item.attachmentCount > 0 || item.replied || drafts.has(item.id)) && (
+                  {(item.attachmentCount > 0 ||
+                    item.replied ||
+                    item.pending ||
+                    drafts.has(item.id)) && (
                     <span className="ibFlags">
                       {drafts.has(item.id) && <strong>Draft</strong>}
+                      {item.pending && <strong>Send unconfirmed</strong>}
                       {item.replied && (
                         <span>
                           <Reply size={14} aria-hidden />
@@ -290,7 +297,7 @@ function Reader({
   mailbox: string
   refreshing: boolean
   back: () => void
-  updateSummary: (id: string, replied: boolean) => void
+  updateSummary: (id: string, replied: boolean, pending: boolean) => void
   draft?: Draft
   editDraft: (draft?: Draft) => void
 }) {
@@ -337,7 +344,8 @@ function Reader({
             return
           }
         }
-        if (!signal.aborted) updateSummary(detail.id, detail.replies.length > 0)
+        if (!signal.aborted)
+          updateSummary(detail.id, detail.replies.length > 0, detail.pending.length > 0)
       } catch (reason) {
         if (!signal.aborted) setError(errorText(reason))
       }
@@ -414,6 +422,48 @@ function Reader({
               </div>
             </div>
           ))}
+          {message.pending.map((item) => (
+            <section className="ibReply ibWarning" key={item.requestId}>
+              <div className="ibMeta">
+                <strong>
+                  Send unconfirmed · <bdi>{item.to}</bdi>
+                </strong>
+                <Timestamp value={item.createdAt} />
+              </div>
+              <div className="ibBody" dir="auto">
+                {item.body}
+              </div>
+              {Date.now() >= Date.parse(item.retryUntil) || item.to !== message.replyTo ? (
+                <p>Retry unavailable. Check the provider log before following up.</p>
+              ) : (
+                <>
+                  <p>
+                    Retry this exact reply before <Timestamp value={item.retryUntil} /> to reuse the
+                    original send request.
+                  </p>
+                  {draft && draft.text.trim() !== item.body ? (
+                    <p>Finish or cancel your current draft to reopen this reply.</p>
+                  ) : (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setSent(false)
+                        editDraft({
+                          text: item.body,
+                          attempt: { requestId: item.requestId, body: item.body, to: item.to },
+                        })
+                        requestAnimationFrame(() =>
+                          pane.current?.querySelector('textarea')?.focus(),
+                        )
+                      }}
+                    >
+                      Reopen reply
+                    </button>
+                  )}
+                </>
+              )}
+            </section>
+          ))}
           {sent && (
             <p ref={receipt} className="ibSuccess" role="status">
               <CheckCircle2 size={17} aria-hidden />
@@ -431,8 +481,9 @@ function Reader({
                 editDraft(value)
               }}
               onAccepted={(reply) => {
-                setMessage({ ...message, replies: [...message.replies, reply] })
-                updateSummary(message.id, true)
+                const pending = message.pending.filter((r) => r.requestId !== reply.requestId)
+                setMessage({ ...message, pending, replies: [...message.replies, reply] })
+                updateSummary(message.id, true, pending.length > 0)
                 editDraft()
                 setSent(true)
               }}
@@ -469,6 +520,7 @@ function Composer({
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
   const body = draft?.text.trim() ?? ''
+  const original = message.pending.find((item) => item.to === to && item.body === body)
   const destination = (
     <div className="ibRecipient">
       <p>
@@ -495,8 +547,19 @@ function Composer({
   function reviewReply() {
     if (!draft || !body || busy) return
     // Reuse the reviewed request for retries, even if a response was lost.
-    if (draft.attempt?.body !== body || draft.attempt.to !== to) {
-      editDraft({ text: draft.text, attempt: { body, to, requestId: crypto.randomUUID() } })
+    if (original && Date.now() >= Date.parse(original.retryUntil)) {
+      setError('The retry period has ended. Check the provider log before following up.')
+      return
+    }
+    if (
+      draft.attempt?.body !== body ||
+      draft.attempt.to !== to ||
+      (original && draft.attempt.requestId !== original.requestId)
+    ) {
+      editDraft({
+        text: draft.text,
+        attempt: { body, to, requestId: original?.requestId ?? crypto.randomUUID() },
+      })
     }
     setReview(true)
   }
@@ -589,7 +652,14 @@ function Composer({
                 {body}
               </div>
             </div>
-            <p>This sends one real email, even when risk reminders are in preview mode.</p>
+            {original ? (
+              <p className="ibWarning">
+                This retry uses the original request to prevent a duplicate. It can send a real
+                email even in Preview mode.
+              </p>
+            ) : (
+              <p>This sends one real email, even when risk reminders are in preview mode.</p>
+            )}
             {error && (
               <p className="ibError" role="alert">
                 {error}
@@ -601,7 +671,7 @@ function Composer({
               </button>
               <button className="btn primary" disabled={sending || busy} onClick={send}>
                 <Send size={16} aria-hidden />
-                {sending ? 'Sending…' : 'Send reply'}
+                {sending ? 'Sending…' : original ? 'Retry reply' : 'Send reply'}
               </button>
             </div>
           </div>

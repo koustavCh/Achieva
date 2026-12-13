@@ -811,7 +811,7 @@ function EmailStatus({ mail, task }: { mail: Mail; task?: Task }) {
   )
 }
 
-export function Emails() {
+export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {}) {
   const {
     mail,
     data,
@@ -832,6 +832,12 @@ export function Emails() {
     setInboxOpen(open)
     history.replaceState({ ...history.state, emailView: open ? 'inbox' : 'reminders' }, '')
   }
+  const lastRequest = useRef(reminderRequest)
+  useLayoutEffect(() => {
+    if (lastRequest.current === reminderRequest) return
+    lastRequest.current = reminderRequest
+    showInbox(false)
+  }, [reminderRequest])
   const [initial] = useState(() => readMailList(history.state?.mailList))
   const [filters, setFilters] = useState(initial.filters)
   const update = (patch: Partial<typeof emptyFilters>) => setFilters((f) => ({ ...f, ...patch }))
@@ -862,7 +868,7 @@ export function Emails() {
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
   const courses = new Map(data.courses.map((c) => [c.id, c]))
-  const { optedIn, eligible } = deliveryCounts(data.students)
+  const { optedIn, eligible } = deliveryCounts(data.students, data.courses)
 
   const enabled = data.emailEnabled && emailConfigured
   const scoped = mailRows(mail, students, tasks, courses, scope)
@@ -967,7 +973,7 @@ export function Emails() {
                   (countAllowed === 1 ? 'course.' : 'courses.')}
             </p>
             <p>
-              {eligible} {eligible === 1 ? 'eligible recipient' : 'eligible recipients'} across all
+              {eligible} {eligible === 1 ? 'eligible recipient' : 'eligible recipients'} across active
               courses.
             </p>
           </div>

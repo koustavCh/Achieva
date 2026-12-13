@@ -9,6 +9,7 @@ import {
 } from './academic/profile-client'
 import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
+import { announceWorkspaceSave, watchInstructorUpdates } from './academic/workspace-sync'
 import {
   workspaceRoute,
   newWorkspaceEntry,
@@ -138,6 +139,16 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
     setPop('')
     setDialog('')
     navigate(path)
+  }
+  const [reminderRequest, setReminderRequest] = useState(0)
+  function openRiskEmails() {
+    if (active !== '/emails') return go('/emails')
+    // The URL is already correct. Switch the subtab without remounting the
+    // inbox or dropping a reply draft, filters, or the opt-in return entry.
+    setPop('')
+    setDialog('')
+    setReminderRequest((n) => n + 1)
+    window.scrollTo(0, 0)
   }
   const toggle = (id: string) => setPop((p) => (p === id ? '' : id))
   useEffect(() => {
@@ -271,7 +282,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             <button
               className="iconBtn"
               aria-label={personal ? 'Student alerts' : teach ? 'Risk emails' : 'Risk signals'}
-              onClick={() => go(personal ? '/alerts' : teach ? '/emails' : '/risk')}
+              onClick={teach ? openRiskEmails : () => go(personal ? '/alerts' : '/risk')}
             >
               <Bell size={20} />
               {unread > 0 && <i className="bellDot" />}
@@ -382,7 +393,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
           ) : active === '/risk' ? (
             <Signals />
           ) : active === '/emails' ? (
-            <Emails />
+            <Emails reminderRequest={reminderRequest} />
           ) : active === '/courses' ? (
             <Courses />
           ) : active === '/workload' ? (
@@ -522,7 +533,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
                 Close
               </button>
               {teach && (
-                <button className="btn primary" onClick={() => go('/emails')}>
+                <button className="btn primary" onClick={openRiskEmails}>
                   Manage risk emails
                 </button>
               )}
@@ -621,6 +632,29 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     [state?.data, clock],
   )
   const previewWarning = useRef(false)
+  const version = state?.version
+  useEffect(() => {
+    if (
+      version === undefined ||
+      state?.profile.role !== 'instructor' ||
+      view !== 'instructor' ||
+      busy
+    )
+      return
+    return watchInstructorUpdates({
+      token,
+      version,
+      editing: () => lock.current || !!document.querySelector('dialog[open]'),
+      apply: (fresh) => {
+        // Never merge stale data into a locally saved version. Keeping the
+        // shell mounted also retains filters, inbox selection and drafts.
+        setState((prior) => (prior?.version === version ? fresh : prior))
+        tick(Date.now())
+      },
+      expired: () => leave('Your session expired. Please sign in again.'),
+      unavailable: () => setToast('Could not check for workspace changes. Retrying automatically.'),
+    })
+  }, [version, state?.profile.role, view, busy, token, leave, route])
   useEffect(() => {
     if (!state) return
     const refresh = () => tick(Date.now())
@@ -867,6 +901,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       if (!res.ok) throw Error(response.error || 'Could not save changes.')
       setConflict('')
       setState(response)
+      announceWorkspaceSave()
       tick(Date.now())
       if (selection) {
         const targets = new Set(selection.map((m) => JSON.stringify([m.studentId, m.taskId])))

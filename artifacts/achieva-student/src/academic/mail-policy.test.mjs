@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { openHighRisks } from './mail-policy.ts'
+import { deliveryCounts, openHighRisks } from './mail-policy.ts'
 import { renderReminder, templateStyles } from './mail-template.ts'
 import { workspaceUpdate } from './workspace-update.ts'
 
@@ -57,4 +57,46 @@ test('delivery preferences persist independently of list filters and support exp
     mailTemplate: after.mailTemplate,
     emailEnabled: false,
   })
+})
+
+test('archived-only enrollments retain consent but cannot count toward delivery', () => {
+  const active = { id: 'a' },
+    archived = { id: 'b', archived: true }
+  const student = {
+    id: 'learner',
+    email: 'inbox@fixture.school',
+    emailOptIn: true,
+    courseIds: ['b'],
+  }
+  const roster = [student]
+  assert.deepEqual(deliveryCounts(roster, [active, archived]), { optedIn: 1, eligible: 0 })
+  assert.deepEqual(deliveryCounts(roster, [active]), { optedIn: 1, eligible: 0 })
+  assert.deepEqual(deliveryCounts(roster, []), { optedIn: 1, eligible: 0 })
+  const restored = { ...archived, archived: false }
+  assert.deepEqual(deliveryCounts(roster, [active, restored]), { optedIn: 1, eligible: 1 })
+  assert.deepEqual(deliveryCounts(roster, [active]), { optedIn: 1, eligible: 0 })
+})
+
+test('eligible recipients count once across selected sections and require a valid active enrollment', () => {
+  const courseA = { id: 'a' },
+    courseB = { id: 'b' },
+    old = { id: 'old', archived: true }
+  const base = {
+    id: 'one',
+    emailOptIn: true,
+    email: 'one@fixture.school',
+    courseIds: ['a', 'b', 'old'],
+  }
+  const people = [
+    base,
+    { ...base, id: 'two', email: 'two@fixture.school', courseIds: ['a'] },
+    { ...base, id: 'three', courseIds: [] },
+    { ...base, id: 'four', courseIds: ['old'] },
+    { ...base, id: 'five', emailOptIn: false },
+    { ...base, id: 'six', demo: true },
+    { ...base, id: 'seven', email: 'test@example.org' },
+  ]
+  assert.deepEqual(deliveryCounts(people, [courseA, courseB, old]), { optedIn: 6, eligible: 2 })
+  assert.deepEqual(deliveryCounts(people, [courseB]), { optedIn: 6, eligible: 1 })
+  assert.deepEqual(deliveryCounts(people, [old]), { optedIn: 6, eligible: 0 })
 })

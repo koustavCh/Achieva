@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { deliveryExclusion } from './mail-policy'
+import { deliveryCounts } from './mail-policy'
 import { Modal, useWorkspace } from './workspace'
 
 export function MailSettings({ close }: { close: () => void }) {
@@ -24,10 +24,8 @@ export function MailSettings({ close }: { close: () => void }) {
   )
   const [confirm, setConfirm] = useState(false)
   const courses = data.courses.filter((c) => ids.includes(c.id))
-  const recipients = data.students.filter(
-    (s) => !deliveryExclusion(s) && s.courseIds.some((id) => ids.includes(id)),
-  )
-  const canEnable = emailConfigured && recipients.length > 0 && courses.length > 0
+  const { eligible } = deliveryCounts(data.students, courses)
+  const canEnable = emailConfigured && eligible > 0 && courses.length > 0
   const enabled = data.emailEnabled && emailConfigured
   const commit = async (on: boolean) => {
     if (on && !canEnable) return
@@ -60,8 +58,7 @@ export function MailSettings({ close }: { close: () => void }) {
               : 'This can immediately send up to eight eligible reminders. Future instructor saves can also send email.'}
           </p>
           <strong>
-            {recipients.length} eligible {recipients.length === 1 ? 'recipient' : 'recipients'}{' '}
-            across these courses
+            {eligible} eligible {eligible === 1 ? 'recipient' : 'recipients'} across these courses
           </strong>
           <ul>
             {courses.map((c) => (
@@ -192,8 +189,8 @@ export function MailSettings({ close }: { close: () => void }) {
             ))}
           </div>
           <p className="sgFine" role="status">
-            {courses.length} selected · {recipients.length} eligible{' '}
-            {recipients.length === 1 ? 'recipient' : 'recipients'}. New courses require selection.
+            {courses.length} selected · {eligible} eligible{' '}
+            {eligible === 1 ? 'recipient' : 'recipients'}. New courses require selection.
           </p>
         </fieldset>
         {!setup && !emailConfigured && (

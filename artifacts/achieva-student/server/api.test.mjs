@@ -59,16 +59,28 @@ function harness(t, live = false) {
       ? Response.json({ id: 'receipt' })
       : Response.json({ error: 'not exposed' }, { status: 503 })
   })
-  async function call(method = 'GET', body, owner = 'a', status = 200, path = '/api/state') {
+  async function call(
+    method = 'GET',
+    body,
+    owner = 'a',
+    status = 200,
+    path = '/api/state',
+    session = owner,
+  ) {
     const req = new Request('https://test.invalid' + path, {
       method,
       body: body && JSON.stringify(body),
-      headers: { ...profileHeader(owner), 'Content-Type': 'application/json' },
+      headers: { ...profileHeader(session), 'Content-Type': 'application/json' },
     })
     const res = await handleApi(req, env, owner, 'Owner')
+    assert.equal(res.headers.get('cache-control'), 'private, no-store')
+    if (res.status === 204) {
+      assert.equal(status, 204)
+      assert.equal(await res.text(), '')
+      return null
+    }
     const value = await res.json()
     assert.equal(res.status, status, value.error)
-    assert.equal(res.headers.get('cache-control'), 'private, no-store')
     return value
   }
   const put = (state, status = 200) =>
@@ -315,6 +327,76 @@ test('owner isolation, persisted seed, safe preview and optimistic concurrency',
   assert.equal((await call('GET', undefined, 'b')).version, 1)
   changed.data.emailEnabled = true
   await put(changed, 422)
+  assert.equal(provider.length, 0)
+})
+
+test('conditional reads validate the session and compare only the current owner’s version', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const initial = await call()
+  const current = await put({ ...initial, data: fixture() })
+  const other = await call('GET', undefined, 'b')
+  const check = (since, status, owner = 'a', session = owner) =>
+    call('GET', undefined, owner, status, '/api/state?since=' + since, session)
+  assert.notEqual(current.version, other.version)
+  assert.equal(await check(current.version, 204), null)
+  assert.deepEqual(await check(initial.version, 200), current)
+  assert.deepEqual(await check(current.version + 1, 200), current)
+  assert.deepEqual(await check(current.version, 200, 'b'), other)
+  for (const invalid of ['', '0', '-1', current.version + '.0', current.version + 'xyz']) {
+    assert.deepEqual(await check(invalid, 200), current)
+  }
+  await check(current.version, 401, 'a', 'b')
+  await call('POST', {}, 'a', 200, '/api/logout')
+  await check(current.version, 401)
+  assert.equal(provider.length, 0)
+})
+
+test('instructor polls pick up student completion and reopening without exposing mail or sending', async (t) => {
+  const { call, put, db, provider } = harness(t, true)
+  const data = reviewedMailFixture()
+  Object.assign(data.students[0], { id: 'st-01', demo: true, emailOptIn: false })
+  for (const grade of data.grades) if (grade.studentId === 'learner') grade.studentId = 'st-01'
+  let state = await put({ ...(await call()), data })
+  assert.equal(state.mail.length, 4)
+  db.prepare("INSERT INTO profile_sessions VALUES (?, ?, 'student', 'st-01', ?)").run(
+    'a',
+    createHash('sha256').update(grant('student')).digest('hex'),
+    Date.parse('2040-01-01T00:00:00Z'),
+  )
+  const poll = (version, status, session = 'a') =>
+    call('GET', undefined, 'a', status, '/api/state?since=' + version, session)
+  for (const completed of [['new'], []]) {
+    const previous = state.version
+    const changes = { fields: { completed: { 'st-01': completed } }, grades: [] }
+    await call('PUT', { version: previous, changes }, 'a', 200, '/api/state', 'student')
+    state = await poll(previous, 200)
+    assert.ok(state.version > previous)
+    assert.equal(state.mail.length, 4 - completed.length)
+    assert.equal(
+      state.mail.some((entry) => entry.studentId === 'st-01' && entry.taskId === 'new'),
+      !completed.length,
+    )
+    assert.equal(await poll(state.version, 204), null)
+    const personal = await poll(previous, 200, 'student')
+    assert.equal(personal.version, state.version)
+    assert.deepEqual(personal.data.completed['st-01'], completed)
+    assert.deepEqual(
+      personal.data.students.map((s) => s.id),
+      ['st-01'],
+    )
+    assert.deepEqual(personal.mail, [])
+    assert.equal(personal.deliverySetup, undefined)
+    assert.equal(personal.emailConfigured, false)
+    assert.equal(await poll(state.version, 204, 'student'), null)
+  }
+  // A valid grant cannot use the unchanged response to bypass roster removal.
+  state.data.students = state.data.students.filter((s) => s.id !== 'st-01')
+  state.data.grades = state.data.grades.filter((g) => g.studentId !== 'st-01')
+  delete state.data.completed['st-01']
+  const removed = await put(state)
+  await poll(removed.version, 403, 'student')
+  await poll(state.version, 403, 'student')
+  assert.equal(await poll(removed.version, 204), null)
   assert.equal(provider.length, 0)
 })
 
@@ -849,8 +931,8 @@ test('delivery counts and server eligibility agree for samples, placeholders and
     { ...learner, demo: true },
     { ...learner, emailOptIn: false },
   ]
-  assert.deepEqual(deliveryCounts(students), { optedIn: 6, eligible: 1 })
-  assert.deepEqual(deliveryCounts(students.slice(1)), { optedIn: 5, eligible: 0 })
+  assert.deepEqual(deliveryCounts(students, data.courses), { optedIn: 6, eligible: 1 })
+  assert.deepEqual(deliveryCounts(students.slice(1), data.courses), { optedIn: 5, eligible: 0 })
   for (const student of students) {
     const record = {
       ...data,

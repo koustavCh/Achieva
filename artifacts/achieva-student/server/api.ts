@@ -79,7 +79,8 @@ export async function handleApi(
 ): Promise<Response> {
   try {
     if (!userId?.trim()) throw new Problem('Sign in to access Achieva.', 401)
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     if (path === '/api/login' || path === '/api/logout') {
       if (request.method !== 'POST') throw new Problem('Unsupported method.', 405)
       if (path === '/api/logout') {
@@ -116,22 +117,34 @@ export async function handleApi(
     if (mailAction ? request.method !== 'POST' : !['GET', 'PUT'].includes(request.method)) {
       throw new Problem('Unsupported method.', 405)
     }
+    // Authenticate first. A quiet instructor tab only needs one small version
+    // read, even when the workspace spans multiple storage pages.
+    const since = request.method === 'GET' ? url.searchParams.get('since') : null
+    if (!studentId && since && /^[1-9]\d*$/.test(since)) {
+      const row = (await env.DB.prepare('SELECT version FROM workspaces WHERE owner_id = ?')
+        .bind(userId)
+        .first()) as { version: number } | null
+      if (row && since === String(row.version)) return new Response(null, { status: 204, headers })
+    }
     const emailConfigured = configured(env)
     const state = await read(env, userId)
     let usedBytes: number
     if (request.method === 'GET') {
-      if (studentId)
+      if (studentId) {
+        const personal = studentData(state.data, studentId)
+        if (since === String(state.version)) return new Response(null, { status: 204, headers })
         return Response.json(
           {
             profile,
             version: state.version,
-            data: studentData(state.data, studentId),
+            data: personal,
             mail: [],
             emailConfigured: false,
             ownerName: '',
           },
           { headers },
         )
+      }
       // A removed secret must not prevent unrelated edits after reloading.
       if (!emailConfigured) state.data.emailEnabled = false
       // Refresh time-dependent previews without sending mail on a read.
