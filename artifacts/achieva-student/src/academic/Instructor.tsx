@@ -628,7 +628,7 @@ function StudentSummary({
               switchView('student', s.id)
             }}
           >
-            Student view
+            Preview student view
           </button>
           <button className="btn primary" onClick={gradebook}>
             <BookOpen size={15} />
@@ -691,6 +691,12 @@ export function Students() {
       bulk: ids.length > 1,
       detail: (
         <>
+          {targets.some((s) => s.id === 'st-01' && s.demo) && (
+            <p className="insWarning">
+              This includes the learner linked to the Student sample login. Deleting that record
+              will disable the sample login.
+            </p>
+          )}
           <ul className="insDeleteList" aria-label="Students to remove">
             {targets.map((s) => (
               <li key={s.id}>

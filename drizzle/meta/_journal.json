@@ -15,6 +15,13 @@
       "when": 1797122640227,
       "tag": "0001_sudden_felicia_hardy",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797128609305,
+      "tag": "0002_serious_dazzler",
+      "breakpoints": true
     }
   ]
 }

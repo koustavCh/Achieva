@@ -76,3 +76,16 @@ test('the read-only refresh accepts matching mail only for the original workspac
   await assert.rejects(readUpdatedPreviews(snapshot, after, signal), /Could not refresh/)
   assert.deepEqual(snapshot.mail, [])
 })
+
+test('clock refresh includes the profile and reports expired access without merging data', async (t) => {
+  const signal = new AbortController().signal
+  const snapshot = { version: 7, ownerName: 'Demo', data, mail: [] }
+  const get = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/state')
+    assert.equal(options.headers['X-Achieva-Profile'], 'tab-grant')
+    return Response.json({ ...snapshot, mail: [preview] })
+  })
+  assert.deepEqual(await readUpdatedPreviews(snapshot, after, signal, 'tab-grant'), [preview])
+  get.mock.mockImplementationOnce(async () => new Response('', { status: 401 }))
+  await assert.rejects(readUpdatedPreviews(snapshot, after, signal, 'tab-grant'), /Profile expired/)
+})

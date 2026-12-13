@@ -16,3 +16,17 @@ export const workspaceParts = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.owner, t.part] })],
 )
+
+// Access to an Achieva demonstration profile is separate from owner authentication.
+// A session is valid only for the Sites user who opened it.
+export const profileSessions = sqliteTable(
+  'profile_sessions',
+  {
+    owner: text('owner_id').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    role: text('role').notNull(),
+    studentId: text('student_id').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.owner, t.tokenHash] })],
+)

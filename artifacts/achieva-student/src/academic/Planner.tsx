@@ -19,7 +19,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
-import { advisorEvents } from '../advisor-data'
+import { sampleEvents } from '../sample-data'
 import { CourseFilter } from './CourseFilter'
 import { includesCourse } from './course-scope'
 import { Modal, useWorkspace } from './workspace'
@@ -535,7 +535,7 @@ function PlanPage({ student }: { student: Student }) {
         done: marked.includes(task.id),
       })
     if (showClasses)
-      for (const entry of advisorEvents) {
+      for (const entry of sampleEvents) {
         if (!code(entry.courseId) || entry.kind === 'Student advising') continue
         const start = Date.parse(localDay(days[entry.day]) + 'T' + entry.start)
         const finish = Date.parse(localDay(days[entry.day]) + 'T' + entry.end)

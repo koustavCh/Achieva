@@ -1,3 +1,12 @@
+import { Login } from './Login'
+import {
+  storedProfile,
+  rememberProfile,
+  clearProfile,
+  profileHeaders,
+  postHeaders,
+  signOut,
+} from './academic/profile-client'
 import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
 import {
@@ -16,7 +25,6 @@ import {
   ChevronDown,
   Menu,
   X,
-  Check,
   Search,
   CalendarDays,
   BookCheck,
@@ -47,8 +55,8 @@ import { nextWorkspaceTick, previewsMatch, readUpdatedPreviews } from './academi
 import { Students, Gradebook } from './academic/Instructor'
 import { Planner, Alerts, unreadAlerts } from './academic/Planner'
 import { Signals, Emails } from './academic/Signals'
-import { Courses, Workload, Cohorts, TeachingSchedule } from './academic/Courses'
-import { Overview, AdvisorRoster } from './academic/Overview'
+import { Courses, Workload, Cohorts } from './academic/Courses'
+import { Overview } from './academic/Overview'
 
 type Nav = [string, string, typeof BookOpen]
 const summary: Nav = ['/', 'Overview', LayoutDashboard],
@@ -73,7 +81,6 @@ const nav: Record<View, Nav[]> = {
     ['/cohorts', 'Cohorts', Users],
     ['/alerts', 'Alerts', Bell],
   ],
-  advisor: [summary, roster, risk, courses, ['/schedule', 'Schedule', CalendarDays]],
 }
 type SearchEntry = {
   url: string
@@ -84,16 +91,8 @@ type SearchEntry = {
   keywords?: string
 }
 const searchBatch = 20
-const roleLabels = { instructor: 'Instructor', student: 'Student', advisor: 'Advisor' }
+const roleLabels = { instructor: 'Instructor', student: 'Student' }
 const current = () => location.pathname + location.search
-const initialView = (): View => {
-  const saved = sessionStorage.getItem('ach-view')
-  return location.pathname.startsWith('/advisor')
-    ? 'advisor'
-    : saved === 'advisor' || saved === 'student'
-      ? saved
-      : 'instructor'
-}
 function titleFor(value: string) {
   return value
     .trim()
@@ -103,7 +102,7 @@ function titleFor(value: string) {
     .join('')
     .toUpperCase()
 }
-function Shell({ route, visit }: { route: string; visit: number }) {
+function Shell({ route, visit, logout }: { route: string; visit: number; logout: () => void }) {
   const w = useWorkspace(),
     { student, data, view, ownerName, switchView, navigate } = w
   const [popover, setPop] = useState(''),
@@ -113,6 +112,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   const now = Date.now()
   const personal = view === 'student',
     teach = view === 'instructor'
+  const canPreview = w.profile.role === 'instructor'
   const name = personal ? student?.name || 'Student' : ownerName || 'Workspace owner'
   const unread =
     personal && student
@@ -278,7 +278,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             </button>
             <div className="acPopover">
               <button
-                aria-label={'Switch view, ' + roleLabels[view]}
+                aria-label={'Account menu, ' + roleLabels[w.profile.role]}
                 aria-expanded={popover === 'role'}
                 className="acRole"
                 onClick={() => toggle('role')}
@@ -292,27 +292,19 @@ function Shell({ route, visit }: { route: string; visit: number }) {
               </button>
               {popover === 'role' && (
                 <div className="drop roleDrop">
-                  <div className="dropCaption">Switch workspace view</div>
-                  {(['instructor', 'advisor', 'student'] as View[]).map((role) => (
+                  <div className="dropCaption">{roleLabels[w.profile.role]} account</div>
+                  {canPreview && (
                     <button
-                      key={role}
+                      disabled={w.busy || (!personal && !data.students.length)}
                       onClick={() => {
                         setPop('')
-                        switchView(role)
+                        switchView(personal ? 'instructor' : 'student')
                       }}
                     >
-                      {role === 'instructor' ? (
-                        <GraduationCap />
-                      ) : role === 'student' ? (
-                        <BookOpen />
-                      ) : (
-                        <Users />
-                      )}
-                      {roleLabels[role]}
-                      {view === role && <Check className="end" />}
+                      {personal ? <BookOpen /> : <GraduationCap />}
+                      {personal ? 'Exit student view' : 'Preview student view'}
                     </button>
-                  ))}
-                  <hr />
+                  )}
                   <button
                     onClick={() => {
                       setPop('')
@@ -322,10 +314,11 @@ function Shell({ route, visit }: { route: string; visit: number }) {
                     <Settings />
                     Workspace settings
                   </button>
-                  <a href="/signout-with-chatgpt?return_to=/" target="_top">
+                  <hr />
+                  <button disabled={w.busy} onClick={logout}>
                     <LogOut />
                     Sign out
-                  </a>
+                  </button>
                 </div>
               )}
             </div>
@@ -347,9 +340,9 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             </span>
           </aside>
         )}
-        {personal && (
+        {personal && canPreview && (
           <div className="asStudent">
-            <GraduationCap size={19} /> <span>Student view</span>
+            <GraduationCap size={19} /> <span>Student preview</span>
             <select
               aria-label="View as student"
               value={student?.id || ''}
@@ -378,11 +371,7 @@ function Shell({ route, visit }: { route: string; visit: number }) {
                 : 'Add a student to the roster in Instructor view first.'}
             </div>
           ) : active === '/students' ? (
-            teach ? (
-              <Students />
-            ) : (
-              <AdvisorRoster />
-            )
+            <Students />
           ) : active === '/gradebook' ? (
             <Gradebook />
           ) : active === '/planner' ? (
@@ -399,8 +388,6 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             <Workload />
           ) : active === '/cohorts' ? (
             <Cohorts />
-          ) : active === '/schedule' ? (
-            <TeachingSchedule />
           ) : (
             <Overview />
           )}
@@ -481,8 +468,10 @@ function Shell({ route, visit }: { route: string; visit: number }) {
           <div className="acSettings">
             <h3>Private access</h3>
             <p>
-              This workspace belongs to {ownerName}. The instructor, advisor and student views all
-              use your signed-in account. They share the same records.
+              {canPreview
+                ? 'Signed in as Instructor. Student previews use the selected learner’s actual records. Changes made in a preview are saved.'
+                : 'Signed in as Student. Your grades, plans and alerts belong to your sample profile.'}{' '}
+              Sign out to change accounts.
             </p>
             {teach && w.storage && (
               <>
@@ -502,9 +491,10 @@ function Shell({ route, visit }: { route: string; visit: number }) {
             )}
             <h3>Data and notifications</h3>
             <p>
-              {data.students.filter((s) => s.demo).length} sample students are marked for testing.
-              Their email alerts are always previews. The risk estimates use an illustrative model
-              fitted to synthetic data.
+              {canPreview
+                ? 'Sample student emails are always previews.'
+                : 'Your sample profile does not send live emails.'}{' '}
+              The risk estimates use an illustrative model fitted to synthetic data.
             </p>
             {personal && student && (
               <label className="field">
@@ -543,12 +533,51 @@ function Shell({ route, visit }: { route: string; visit: number }) {
   )
 }
 export default function App() {
+  const [token, setToken] = useState(storedProfile)
+  const [notice, setNotice] = useState('')
+  function leave(reason = '') {
+    clearProfile()
+    history.replaceState({}, '', '/login')
+    setNotice(reason)
+    setToken('')
+    window.scrollTo(0, 0)
+  }
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted && token) {
+        if (storedProfile() !== token) leave()
+        else location.reload()
+      }
+    }
+    window.addEventListener('pageshow', restore)
+    return () => window.removeEventListener('pageshow', restore)
+  }, [token])
+  if (!token)
+    return (
+      <Login
+        notice={notice}
+        onLogin={(next) => {
+          clearProfile()
+          rememberProfile(next)
+          const nextPath = location.pathname === '/login' ? '/' : current()
+          history.replaceState({}, '', nextPath)
+          setNotice('')
+          setToken(next)
+          window.scrollTo(0, 0)
+        }}
+      />
+    )
+  return <WorkspaceSession key={token} token={token} leave={leave} />
+}
+
+function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: string) => void }) {
   const [state, setState] = useState<State>()
   const [route, setRoute] = useState(current)
   const [visit, setVisit] = useState(0)
   const [conflict, setConflict] = useState('')
   const [revision, setRevision] = useState(0)
-  const [view, setView] = useState<View>(initialView)
+  const [preview, setPreview] = useState(sessionStorage.getItem('ach-view') === 'student')
+  const view: View = state?.profile.role === 'student' || preview ? 'student' : 'instructor'
   const [activeId, setActive] = useState(sessionStorage.getItem('ach-student') || '')
   const [filters, setFilters] = useState<Record<string, CourseScope>>(() => {
     try {
@@ -592,7 +621,7 @@ export default function App() {
     }
     const controller = new AbortController()
     const { signal } = controller
-    void readUpdatedPreviews(state, risks, signal)
+    void readUpdatedPreviews(state, risks, signal, token)
       .then((mail) => {
         if (signal.aborted || lock.current) return
         // Never replace an editor's data, or apply the response to a newer save.
@@ -601,13 +630,18 @@ export default function App() {
       .catch((error) => {
         // A later clock tick or returning to the tab will retry without a save.
         if (signal.aborted || lock.current || previewWarning.current) return
+        if (error instanceof Error && error.message === 'Profile expired') {
+          leave('Your session expired. Please sign in again.')
+          return
+        }
         previewWarning.current = true
         setToast(error instanceof Error ? error.message : 'Could not refresh risk email previews.')
       })
     return () => controller.abort()
   }, [state, busy, risks, view])
   // Once selected, a missing ID must never resolve to an unrelated student's records.
-  const student = state?.data.students.find((s) => s.id === activeId)
+  const signedInStudent = state?.profile.role === 'student' ? state.profile.studentId : activeId
+  const student = state?.data.students.find((s) => s.id === signedInStudent)
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
   const available = useMemo(
     () =>
@@ -639,7 +673,15 @@ export default function App() {
   }, [filters])
   async function load() {
     try {
-      const res = await fetch('/api/state', { cache: 'no-store' })
+      const res = await fetch('/api/state', { cache: 'no-store', headers: profileHeaders(token) })
+      if (res.status === 401 || res.status === 403) {
+        leave(
+          res.status === 403
+            ? 'The sample student is no longer available. Sign in as Instructor to review the roster.'
+            : 'Your session expired. Please sign in again.',
+        )
+        return
+      }
       if (!res.ok)
         throw Error(
           res.status === 401
@@ -647,7 +689,12 @@ export default function App() {
             : 'The workspace could not be loaded. Please retry.',
         )
       const loaded: State = await res.json()
-      if (view === 'student' && !activeId && loaded.data.students.length) {
+      if (
+        loaded.profile.role === 'instructor' &&
+        preview &&
+        !activeId &&
+        loaded.data.students.length
+      ) {
         // Pin the default even for tabs opened before the selection was persisted.
         const first = loaded.data.students[0].id
         sessionStorage.setItem('ach-student', first)
@@ -663,12 +710,26 @@ export default function App() {
     }
   }
   useLayoutEffect(() => {
+    if (!state) return
     const { address } = workspaceRoute(route, view, nav[view])
     if (route !== address && route === current()) {
       history.replaceState({}, '', address)
       setRoute(address)
     }
-  }, [route, view])
+  }, [route, view, !!state])
+  useEffect(() => {
+    if (!state) return
+    const expiresAt = state.profile.expiresAt
+    const expire = () => {
+      if (Date.now() >= expiresAt) leave('Your session expired. Please sign in again.')
+    }
+    const t = window.setTimeout(expire, Math.max(0, expiresAt - Date.now() + 50))
+    window.addEventListener('focus', expire)
+    return () => {
+      clearTimeout(t)
+      window.removeEventListener('focus', expire)
+    }
+  }, [state?.profile.expiresAt])
   useEffect(() => {
     void load()
     const pop = () => {
@@ -694,6 +755,7 @@ export default function App() {
     window.scrollTo(0, 0)
   }
   function switchView(role: View, sid?: string) {
+    if (state?.profile.role !== 'instructor' || lock.current) return
     if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
       setConflict('')
@@ -701,7 +763,7 @@ export default function App() {
       setActive(sid)
     }
     sessionStorage.setItem('ach-view', role)
-    setView(role)
+    setPreview(role === 'student')
     navigate('/')
   }
   async function persist(update: ((draft: Data) => void) | null, message?: string, retry?: string) {
@@ -714,12 +776,16 @@ export default function App() {
       update?.(data)
       const res = await fetch(retry ? '/api/retry' : '/api/state', {
         method: retry ? 'POST' : 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-Achieva-Client': '1' },
+        headers: { ...profileHeaders(token), ...postHeaders },
         body: JSON.stringify({
           version: state.version,
           ...(retry ? { id: retry } : { changes: workspaceUpdate(state.data, data) }),
         }),
       })
+      if (res.status === 401) {
+        leave('Your session expired. Please sign in again.')
+        return false
+      }
       if (res.status === 409) {
         // Discard stale confirmation closures and selections. Never replay a destructive action.
         setToast('')
@@ -765,6 +831,20 @@ export default function App() {
       setBusy(false)
     }
   }
+  async function logout() {
+    if (lock.current) return
+    lock.current = true
+    setBusy(true)
+    try {
+      await signOut(token)
+      leave()
+    } catch {
+      setToast('Could not sign out. Check your connection and try again.')
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
   if (!state)
     return (
       <main className="launch">
@@ -774,6 +854,9 @@ export default function App() {
             <p>{error}</p>
             <button className="btn" onClick={() => void load()}>
               Try again
+            </button>
+            <button className="btn" disabled={busy} onClick={logout}>
+              Sign out
             </button>
           </>
         ) : (
@@ -801,7 +884,7 @@ export default function App() {
   }
   return (
     <Context.Provider value={value}>
-      <Shell key={revision} route={route} visit={visit} />
+      <Shell key={revision} route={route} visit={visit} logout={logout} />
       {conflict && (
         <div className="acToast acConflict" role="alert">
           <Info size={20} />

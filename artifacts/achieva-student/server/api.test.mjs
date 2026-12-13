@@ -1,6 +1,7 @@
 // Run with Node >=24. All SQL executes locally. Every provider request is intercepted.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { localDatabase, migrateLocal } from './local-db.mjs'
 import { registerHooks } from 'node:module'
@@ -25,9 +26,24 @@ const { previewsMatch } = await import('../src/academic/workspace-clock.ts')
 const { alertsFor } = await import('../src/academic/plan-actions.ts')
 hooks.deregister()
 
+// Give each owner a separate valid sample grant. Profile creation and
+// revocation are exercised end to end in profiles.test.mjs.
+const grant = (owner) =>
+  createHash('sha256')
+    .update('test-tab-' + owner)
+    .digest('hex')
+const profileHeader = (owner) => ({ 'X-Achieva-Profile': grant(owner) })
 function harness(t, live = false) {
   const db = new DatabaseSync(':memory:')
   migrateLocal(db)
+  for (const owner of ['a', 'b']) {
+    db.prepare("INSERT INTO profile_sessions VALUES (?, ?, 'instructor', '', ?)").run(
+      owner,
+      createHash('sha256').update(grant(owner)).digest('hex'),
+      // Tests move their clock across deadline and delivery windows in 2030.
+      Date.parse('2040-01-01T00:00:00Z'),
+    )
+  }
   t.after(() => db.close())
   const env = {
     DB: localDatabase(db),
@@ -47,7 +63,7 @@ function harness(t, live = false) {
     const req = new Request('https://test.invalid' + path, {
       method,
       body: body && JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...profileHeader(owner), 'Content-Type': 'application/json' },
     })
     const res = await handleApi(req, env, owner, 'Owner')
     const value = await res.json()
@@ -470,7 +486,11 @@ test('competing saves send once and sender removal does not block unrelated chan
   state.data.students[0].emailOptIn = true
   const request = () =>
     handleApi(
-      new Request('https://test.invalid/api/state', { method: 'PUT', body: JSON.stringify(state) }),
+      new Request('https://test.invalid/api/state', {
+        method: 'PUT',
+        headers: profileHeader('a'),
+        body: JSON.stringify(state),
+      }),
       env,
       'a',
       'Owner',
@@ -887,7 +907,11 @@ test('a prior workspace grows beyond 7,000 grades, survives reload, edit, delete
         version: latest.version,
         changes: workspaceUpdate(latest.data, draft),
       })
-      const req = new Request('https://test.invalid/api/state', { method: 'PUT', body })
+      const req = new Request('https://test.invalid/api/state', {
+        method: 'PUT',
+        headers: profileHeader('a'),
+        body,
+      })
       const reply = await handleApi(req, { DB: localDatabase(db) }, 'a', 'Owner')
       return { status: reply.status, data: await reply.json() }
     }),

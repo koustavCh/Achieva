@@ -59,6 +59,7 @@ export type Reminder = {
   taskId?: string
 }
 export type Data = {
+  studyPeers?: Array<{ name: string; courseIds: string[]; circleIds: string[] }>
   students: Student[]
   courses: Course[]
   tasks: Task[]
@@ -104,7 +105,9 @@ export type Mail = {
   error?: string
   retryBlocked?: boolean
 }
+export type Profile = { role: View; studentId: string; expiresAt: number }
 export type State = {
+  profile: Profile
   storage?: { usedBytes: number; maxBytes: number }
   version: number
   data: Data
@@ -112,7 +115,7 @@ export type State = {
   emailConfigured: boolean
   ownerName: string
 }
-export type View = 'instructor' | 'advisor' | 'student'
+export type View = 'instructor' | 'student'
 export type Workspace = State & {
   catalog: Data
   view: View

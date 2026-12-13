@@ -1,3 +1,4 @@
+import { profileHeaders } from './profile-client.ts'
 import type { Data, Mail, Risk, State, Task } from './types.ts'
 
 // Preserve the existing minute heartbeat, but update all views immediately when
@@ -38,8 +39,19 @@ export function previewsMatch(data: Data, risks: Risk[], mail: Mail[]) {
 
 // A clock transition can change open risks without changing the workspace
 // version. Only the server can reconcile previous attempts and provider receipts.
-export async function readUpdatedPreviews(snapshot: State, risks: Risk[], signal: AbortSignal) {
-  const response = await fetch('/api/state', { method: 'GET', cache: 'no-store', signal })
+export async function readUpdatedPreviews(
+  snapshot: State,
+  risks: Risk[],
+  signal: AbortSignal,
+  token?: string,
+) {
+  const response = await fetch('/api/state', {
+    method: 'GET',
+    cache: 'no-store',
+    signal,
+    ...(token ? { headers: profileHeaders(token) } : {}),
+  })
+  if (response.status === 401) throw Error('Profile expired')
   if (!response.ok) throw new Error('Could not refresh risk email previews.')
   const updated: State = await response.json()
   if (

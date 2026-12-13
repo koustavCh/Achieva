@@ -10,19 +10,15 @@ export function workspaceRoute(
   links: readonly [string, ...unknown[]][],
 ) {
   const path = route.split('?')[0]
-  const raw = path.replace(/^\/advisor(\/|$)/, '/')
+  const canonical = path === '/schedule' && view === 'student' ? '/planner' : path
   const page =
-    raw === '/risk-signals'
+    canonical === '/risk-signals'
       ? '/risk'
-      : raw === '/schedule' && view === 'student'
-        ? '/planner'
-        : raw.startsWith('/courses/')
-          ? '/courses'
-          : raw
+      : canonical.startsWith('/courses/')
+        ? '/courses'
+        : canonical
   if (!links.some(([href]) => href === page)) return { page: '/', address: '/' }
-  const canonical = raw === '/schedule' && view === 'student' ? '/planner' : raw
-  const address = view !== 'advisor' ? canonical + route.slice(path.length) : route
-  return { page, address }
+  return { page, address: canonical + route.slice(path.length) }
 }
 
 // Opening an explicit record is different from Back. A new history entry lets

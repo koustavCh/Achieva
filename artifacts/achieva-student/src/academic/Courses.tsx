@@ -13,7 +13,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   GraduationCap,
   MapPin,
   Pencil,
@@ -22,7 +21,6 @@ import {
   Star,
   Users,
 } from 'lucide-react'
-import { advisorEvents } from '../advisor-data'
 import { useWorkspace, Modal } from './workspace'
 import { CourseFilter } from './CourseFilter'
 import { studentLabel } from './student-identity'
@@ -704,13 +702,11 @@ function CoursePage({
             })}
           </section>
         ))}
-        {!learner && (
+        {view === 'instructor' && (
           <section className="panel acBox">
             <div className="acSpread">
               <h2>Section roster</h2>
-              {view === 'instructor' && !course.archived && (
-                <SectionRoster course={course} filtered={!!intersection} />
-              )}
+              {!course.archived && <SectionRoster course={course} filtered={!!intersection} />}
             </div>
             {!roster.length && (
               <p className="acEmpty">
@@ -729,13 +725,7 @@ function CoursePage({
                     ) : (
                       <button
                         className="acLink"
-                        onClick={() =>
-                          open(
-                            (view === 'instructor' ? '/students' : '/risk') +
-                              '?student=' +
-                              encodeURIComponent(s.id),
-                          )
-                        }
+                        onClick={() => open('/students?student=' + encodeURIComponent(s.id))}
                       >
                         {studentLabel(s, data.students)}
                       </button>
@@ -927,19 +917,28 @@ export function Cohorts() {
   const visible = data.courses.filter(
     (c) => student.courseIds.includes(c.id) && includesCourse(scope, c.id),
   )
-  const peers = data.students.filter(
-    (s) => s.id !== student.id && visible.some((c) => s.courseIds.includes(c.id)),
-  )
+  const membership = (sid: string, cid: string) =>
+    data.preferences[sid + ':circle:' + cid] === 'yes'
+  // Instructor previews have the roster. The student login receives only the
+  // shared group information from the server.
+  const directory =
+    data.studyPeers ??
+    data.students
+      .filter((s) => s.id !== student.id)
+      .map((s) => ({
+        name: shortName(s.name),
+        courseIds: s.courseIds,
+        circleIds: s.courseIds.filter((cid) => membership(s.id, cid)),
+      }))
+  const peers = directory.filter((s) => visible.some((c) => s.courseIds.includes(c.id)))
   const groups = visible.filter((c) => match(q, c.code, c.name, 'study circle'))
   const classmates = peers.filter((s) =>
     match(
       q,
-      shortName(s.name),
+      s.name,
       ...visible.filter((c) => s.courseIds.includes(c.id)).flatMap((c) => [c.code, c.name]),
     ),
   )
-  const membership = (sid: string, cid: string) =>
-    data.preferences[sid + ':circle:' + cid] === 'yes'
   return (
     <div className="acPages">
       <div className="pageHead">
@@ -958,9 +957,7 @@ export function Cohorts() {
           {!groups.length && <p className="acEmpty">No matching groups.</p>}
           {groups.map((c) => {
             const joined = membership(student.id, c.id)
-            const members = peers.filter(
-              (s) => s.courseIds.includes(c.id) && membership(s.id, c.id),
-            )
+            const members = peers.filter((s) => s.circleIds.includes(c.id))
             return (
               <div key={c.id} className="acLine">
                 <span className={'acCode acTone-' + c.color}>
@@ -1003,11 +1000,11 @@ export function Cohorts() {
         <section className="panel acBox">
           <h2>Classmates</h2>
           {!classmates.length && <p className="acEmpty">No matching classmates.</p>}
-          {classmates.map((s) => (
-            <div className="acLine" key={s.id}>
+          {classmates.map((s, index) => (
+            <div className="acLine" key={s.name + '-' + index}>
               <span className="acMonogram">{s.name.charAt(0).toUpperCase()}</span>
               <div className="acGrow">
-                <strong>{shortName(s.name)}</strong>
+                <strong>{s.name}</strong>
                 <span className="acSmall">
                   {visible
                     .filter((c) => s.courseIds.includes(c.id))
@@ -1015,89 +1012,13 @@ export function Cohorts() {
                     .join(' · ')}
                 </span>
               </div>
-              {visible.some(
-                (c) =>
-                  s.courseIds.includes(c.id) &&
-                  membership(s.id, c.id) &&
-                  membership(student.id, c.id),
-              ) && <span className="acSmall">In your circle</span>}
+              {visible.some((c) => s.circleIds.includes(c.id) && membership(student.id, c.id)) && (
+                <span className="acSmall">In your circle</span>
+              )}
             </div>
           ))}
         </section>
       </div>
-    </div>
-  )
-}
-
-export function TeachingSchedule() {
-  const { data, scope, navigate } = useWorkspace()
-  const [offset, setOffset] = useState(0)
-  const [agenda, setAgenda] = useState(false)
-  const start = monday(offset)
-  const events = advisorEvents.filter(
-    (e) => includesCourse(scope, e.courseId) && data.courses.some((c) => c.id === e.courseId),
-  )
-  return (
-    <div className="acPages">
-      <div className="pageHead">
-        <div>
-          <h1>Teaching schedule</h1>
-          <p>{count(events.length, 'recurring session')} this week</p>
-        </div>
-        <div className="actions">
-          <CourseFilter />
-          <button
-            className={'btn' + (!agenda ? ' primary' : '')}
-            aria-pressed={!agenda}
-            onClick={() => setAgenda(false)}
-          >
-            Week
-          </button>
-          <button
-            className={'btn' + (agenda ? ' primary' : '')}
-            aria-pressed={agenda}
-            onClick={() => setAgenda(true)}
-          >
-            Agenda
-          </button>
-        </div>
-      </div>
-      <WeekPicker offset={offset} days={5} change={setOffset} />
-      <section className={'panel acTimetable' + (agenda ? ' acAgenda' : '')}>
-        {[0, 1, 2, 3, 4].map((day) => {
-          const d = addDays(start, day)
-          const list = events
-            .filter((e) => e.day === day)
-            .sort((a, b) => a.start.localeCompare(b.start))
-          return (
-            <div className="acDay" key={day}>
-              <h2 className={isSameDay(d, new Date()) ? 'acToday' : ''}>
-                {format(d, 'EEE, MMM d')}
-              </h2>
-              {!list.length && <div className="acSmall">No sessions</div>}
-              {list.map((e) => {
-                const c = data.courses.find((c) => c.id === e.courseId)!
-                return (
-                  <button
-                    key={e.id}
-                    className={'acSession acTone-' + c.color}
-                    onClick={() => navigate('/courses?course=' + encodeURIComponent(c.id))}
-                  >
-                    <span>
-                      <Clock3 size={14} />
-                      {e.start} – {e.end}
-                    </span>
-                    <strong>
-                      {c.code} · {e.kind}
-                    </strong>
-                    <span>{e.room}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )
-        })}
-      </section>
     </div>
   )
 }

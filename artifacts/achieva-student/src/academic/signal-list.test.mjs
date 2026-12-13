@@ -39,20 +39,23 @@ test('Back and refresh recall only the active viewer and fresh task links includ
 test('multiple levels round trip with search and student details out of the location', () => {
   const href = riskURL('https://demo.example/risk?level=Low', ['High', 'Moderate'], false)
   const saved = {
-    viewer: 'advisor',
+    viewer: 'instructor',
     students: ['a', 'b'],
     kind: ['Quiz', 'Lab'],
     status: ['Open', 'Completed'],
     query: 'private',
   }
-  const result = readSignalList(href.searchParams, saved, 'advisor')
+  const result = readSignalList(href.searchParams, saved, 'instructor')
   assert.equal(href.search, '?level=High&level=Moderate')
   assert.deepEqual(result.level, ['High', 'Moderate'])
   assert.deepEqual(result.students, ['a', 'b'])
   assert.deepEqual(result.kind, ['Quiz', 'Lab'])
   assert.deepEqual(result.status, ['Open', 'Completed'])
   assert.deepEqual(readSignalList(href.searchParams, saved, 'student-A').students, [])
-  assert.deepEqual(readSignalList(new URLSearchParams('student=s'), saved, 'advisor').students, [])
+  assert.deepEqual(
+    readSignalList(new URLSearchParams('student=s'), saved, 'instructor').students,
+    [],
+  )
 })
 test('multi selections allow either value within a group and require all groups', () => {
   const f = (student, kind, status) =>

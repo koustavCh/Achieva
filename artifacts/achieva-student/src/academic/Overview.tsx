@@ -25,7 +25,7 @@ import {
   YAxis,
 } from 'recharts'
 import { CourseFilter } from './CourseFilter'
-import { searchKey, studentLabel } from './student-identity'
+import { studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
 import { setPlanDone } from './plan-actions'
 import { gradeEntryHint, percentShares, upcomingTasks } from './overview-data'
@@ -108,7 +108,6 @@ function AddMenu() {
       document.removeEventListener('keydown', esc)
     }
   }, [])
-  if (view === 'advisor') return null
   if (view === 'student')
     return (
       <button
@@ -575,13 +574,7 @@ export function Overview() {
     <div className="overview">
       <div className="pageHead">
         <div>
-          <h1>
-            {personal
-              ? 'Welcome, ' + student?.name.split(' ')[0]
-              : teach
-                ? 'Instructor overview'
-                : 'Advisor overview'}
-          </h1>
+          <h1>{personal ? 'Welcome, ' + student?.name.split(' ')[0] : 'Instructor overview'}</h1>
           <p>
             {new Date().toLocaleDateString('en-US', {
               weekday: 'long',
@@ -764,90 +757,5 @@ export function Overview() {
         )}
       </div>
     </div>
-  )
-}
-export function AdvisorRoster() {
-  const { selected, list, grades, priority } = useOverview(),
-    { navigate } = useWorkspace()
-  const [search, change] = useState(() =>
-    typeof history.state?.advisorSearch === 'string' ? history.state.advisorSearch : '',
-  )
-  const needle = searchKey(search)
-  const shown = list.filter((s) => searchKey(s.name + ' ' + s.email).includes(needle))
-  return (
-    <>
-      <div className="pageHead">
-        <div>
-          <h1>Student roster</h1>
-          <p>Assessment averages and the highest open risk for each student</p>
-        </div>
-        <CourseFilter label="Filter dashboard by course" />
-      </div>
-      <section className="panel">
-        <div className="acTitle">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => {
-              const advisorSearch = e.target.value
-              history.replaceState({ ...history.state, advisorSearch }, '')
-              change(advisorSearch)
-            }}
-            placeholder="Search students"
-            aria-label="Search students"
-          />
-          <span>
-            {shown.length} {shown.length === 1 ? 'student' : 'students'}
-          </span>
-        </div>
-        <div className="tableWrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Student</th>
-                <th>Year</th>
-                <th>Courses</th>
-                <th>Quizzes</th>
-                <th>Assignments</th>
-                <th>Exams</th>
-                <th>All grades</th>
-                <th>Task risk</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((s, i) => (
-                <tr key={s.id}>
-                  <td>
-                    <button className="rowLink" onClick={() => navigate('/risk?student=' + s.id)}>
-                      <Identity s={s} index={i} />
-                    </button>
-                  </td>
-                  <td>{s.year}</td>
-                  <td>
-                    {selected
-                      .filter((c) => s.courseIds.includes(c.id))
-                      .map((c) => c.code)
-                      .join(', ')}
-                  </td>
-                  {['Quiz', 'Assignment', 'Exam', ''].map((k) => (
-                    <td key={k}>
-                      {averageGrade(
-                        grades
-                          .filter((g) => g.studentId === s.id && (!k || g.task.kind === k))
-                          .map((g) => g.pct),
-                      )}
-                    </td>
-                  ))}
-                  <td>
-                    <RiskTag r={priority.get(s.id)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!shown.length && <p className="blank">No matching students.</p>}
-        </div>
-      </section>
-    </>
   )
 }

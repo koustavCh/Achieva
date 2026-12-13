@@ -1,10 +1,10 @@
-import { advisorCourses, advisorStudents } from '../advisor-data'
+import { sampleCourses, sampleStudents } from '../sample-data'
 import type { Data, Kind, Task, Grade, Student } from './types'
 
 // Relative dates keep a newly opened sample workspace useful in any term.
 export function seedData(): Data {
-  const courses = advisorCourses.map(({ students: _, ...course }) => course)
-  const students: Student[] = advisorStudents.map(({ scores: _, ...student }) => ({
+  const courses = sampleCourses.map(({ students: _, ...course }) => course)
+  const students: Student[] = sampleStudents.map(({ scores: _, ...student }) => ({
     ...student,
     email: student.email.replace('@university.edu', '@example.com'),
     emailOptIn: false,
@@ -80,7 +80,14 @@ export function seedData(): Data {
     tasks: Task[] = []
   const means = [91, 83, 74, 86, 92, 64, 84, 78, 87, 59, 70, 90]
   for (const [ci, course] of courses.entries()) {
-    const add = (id: string, title: string, kind: Kind, day: number, maxPoints: number, hour = 17) => {
+    const add = (
+      id: string,
+      title: string,
+      kind: Kind,
+      day: number,
+      maxPoints: number,
+      hour = 17,
+    ) => {
       const task = {
         id: course.id + '-' + id,
         courseId: course.id,

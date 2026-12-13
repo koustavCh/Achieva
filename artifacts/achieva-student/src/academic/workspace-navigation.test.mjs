@@ -8,16 +8,24 @@ import {
 } from './workspace-navigation.ts'
 import { readSignalList } from './signal-list.ts'
 
-const student = [['/'], ['/planner'], ['/courses'], ['/risk']]
-const advisor = [['/'], ['/students'], ['/courses'], ['/risk'], ['/schedule']]
+const student = [
+  ['/'],
+  ['/planner'],
+  ['/courses'],
+  ['/risk'],
+  ['/workload'],
+  ['/cohorts'],
+  ['/alerts'],
+]
 const instructor = [['/'], ['/students'], ['/gradebook'], ['/courses'], ['/risk'], ['/emails']]
 
 test('a history entry unavailable in the new role resolves to Overview with a matching address', () => {
   for (const [role, links, path] of [
     ['student', student, '/gradebook?student=s1&task=t2'],
-    ['student', student, '/advisor/students'],
-    ['advisor', advisor, '/gradebook?focusCourse=bio'],
-    ['advisor', advisor, '/planner?new=1'],
+    ['student', student, '/students'],
+    ['student', student, '/emails'],
+    ['instructor', instructor, '/planner?new=1'],
+    ['instructor', instructor, '/schedule'],
     ['instructor', instructor, '/alerts'],
   ]) {
     const result = workspaceRoute(path, role, links)
@@ -26,12 +34,29 @@ test('a history entry unavailable in the new role resolves to Overview with a ma
   }
 })
 
+test('obsolete advisor links never open a student or instructor detail page', () => {
+  for (const [role, links] of [
+    ['student', student],
+    ['instructor', instructor],
+  ]) {
+    for (const url of [
+      '/advisor',
+      '/advisor/students',
+      '/advisor/risk?task=t',
+      '/advisor/schedule',
+      '/advisor/courses/bio',
+    ]) {
+      assert.deepEqual(workspaceRoute(url, role, links), { page: '/', address: '/' })
+    }
+  }
+})
+
 test('role changes retain permitted course, risk and schedule destinations', () => {
   for (const [role, links, path, page, address] of [
     ['student', student, '/schedule?task=t', '/planner', '/planner?task=t'],
-    ['student', student, '/advisor/risk?task=t', '/risk', '/risk?task=t'],
-    ['advisor', advisor, '/advisor/schedule', '/schedule', '/advisor/schedule'],
-    ['advisor', advisor, '/risk-signals?level=High', '/risk', '/risk-signals?level=High'],
+    ['student', student, '/risk?task=t', '/risk', '/risk?task=t'],
+    ['student', student, '/alerts', '/alerts', '/alerts'],
+    ['instructor', instructor, '/risk-signals?level=High', '/risk', '/risk-signals?level=High'],
     ['instructor', instructor, '/courses/bio', '/courses', '/courses/bio'],
     [
       'instructor',
@@ -48,12 +73,12 @@ test('role changes retain permitted course, risk and schedule destinations', () 
 test('an explicit same-student search has fresh risk filters while Back retains the original query', () => {
   const current = '/risk?student=st-10'
   const params = new URLSearchParams('student=st-10')
-  const previous = { viewer: 'advisor', query: 'unmatched-check', status: ['Graded'] }
+  const previous = { viewer: 'instructor', query: 'unmatched-check', status: ['Graded'] }
   const entry = newWorkspaceEntry(current, current) ? {} : previous
-  const fresh = readSignalList(params, entry, 'advisor')
+  const fresh = readSignalList(params, entry, 'instructor')
   assert.equal(fresh.query, '')
   assert.deepEqual(fresh.status, ['Open'])
-  assert.equal(readSignalList(params, previous, 'advisor').query, 'unmatched-check')
+  assert.equal(readSignalList(params, previous, 'instructor').query, 'unmatched-check')
   assert.equal(newWorkspaceEntry('/risk?task=bio', '/risk?task=bio'), true)
   assert.equal(newWorkspaceEntry('/risk', '/risk'), false)
 })

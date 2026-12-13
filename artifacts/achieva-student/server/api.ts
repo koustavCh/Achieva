@@ -11,6 +11,8 @@ import {
 } from './mail'
 import { object, Problem, validate } from './validation'
 
+import { checkLogin, openProfile, closeProfile, requireProfile, type ProfileEnv } from './profiles'
+import { studentData, applyStudentChanges } from './student-access'
 import { applyChanges } from './changes'
 import {
   bytes,
@@ -19,11 +21,10 @@ import {
   readStored,
   writeStored,
   storageUsed,
-  type Database,
   type Snapshot,
 } from './storage'
 
-export type ApiEnv = Provider & { DB: Database }
+export type ApiEnv = Provider & ProfileEnv
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 // Risk and due notifications refer to a particular deadline. A read receipt
@@ -64,7 +65,7 @@ async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
 }
 
 // The caller supplies a trusted Sites identity and checks same-origin requests.
-// Owner workspaces are independent. The active student is a view within that workspace.
+// A profile grant can only narrow the permissions of that owner.
 export async function handleApi(
   request: Request,
   env: ApiEnv,
@@ -74,7 +75,22 @@ export async function handleApi(
   try {
     if (!userId?.trim()) throw new Problem('Sign in to access Achieva.', 401)
     const path = new URL(request.url).pathname
+    if (path === '/api/login' || path === '/api/logout') {
+      if (request.method !== 'POST') throw new Problem('Unsupported method.', 405)
+      if (path === '/api/logout') {
+        await closeProfile(request, env.DB, userId)
+        return Response.json({ ok: true }, { headers })
+      }
+      const role = await checkLogin(request, env)
+      const sid = role === 'student' ? 'st-01' : ''
+      if (sid) studentData((await read(env, userId)).data, sid)
+      const grant = await openProfile(env.DB, userId, role, sid)
+      return Response.json(grant, { headers })
+    }
+    const profile = await requireProfile(request, env.DB, userId)
+    const studentId = profile.studentId
     const retry = path === '/api/retry'
+    if (studentId && retry) throw new Problem('Only instructors can manage mail.', 403)
     if (path !== '/api/state' && !retry) throw new Problem('Unknown endpoint.', 404)
     if (retry ? request.method !== 'POST' : !['GET', 'PUT'].includes(request.method)) {
       throw new Problem('Unsupported method.', 405)
@@ -83,6 +99,18 @@ export async function handleApi(
     const state = await read(env, userId)
     let usedBytes: number
     if (request.method === 'GET') {
+      if (studentId)
+        return Response.json(
+          {
+            profile,
+            version: state.version,
+            data: studentData(state.data, studentId),
+            mail: [],
+            emailConfigured: false,
+            ownerName: '',
+          },
+          { headers },
+        )
       // A removed secret must not prevent unrelated edits after reloading.
       if (!emailConfigured) state.data.emailEnabled = false
       // Refresh time-dependent previews without sending mail on a read.
@@ -108,6 +136,27 @@ export async function handleApi(
         if (typeof body.id !== 'string' || !body.id.trim())
           throw new Problem('Missing message ID.', 400)
       } else {
+        if (studentId) {
+          if ('data' in body || !('changes' in body))
+            throw new Problem('Only study record changes are allowed.', 403)
+          const merged = applyStudentChanges(state.data, studentId, body.changes)
+          validate(merged, state.data)
+          state.data = merged
+          // A personal save cannot trigger delivery or change instructor settings.
+          state.mail = reconcile(state.data, state.mail, false)
+          await writeStored(env.DB, userId, state)
+          return Response.json(
+            {
+              profile,
+              version: state.version,
+              data: studentData(state.data, studentId),
+              mail: [],
+              emailConfigured: false,
+              ownerName: '',
+            },
+            { headers },
+          )
+        }
         if ('changes' in body) {
           if ('data' in body) throw new Problem('Specify only one update format.', 400)
           body.data = applyChanges(state.data, body.changes)
@@ -138,6 +187,7 @@ export async function handleApi(
     return Response.json(
       {
         ...state,
+        profile,
         mail: visibleMail(state.mail),
         emailConfigured,
         ownerName,
