@@ -163,7 +163,8 @@ test('instructor test uses only the server inbox and never initializes the roste
   assert.equal(provider.length, 2)
   const first = provider[0]
   assert.equal(first.url, 'https://api.resend.com/emails')
-  assert.equal(first.redirect, 'error')
+  assert.equal(first.redirect, 'manual')
+  assert.equal(first.headers['User-Agent'], 'Achieva/1.0')
   assert.equal(first.headers['Idempotency-Key'], provider[1].headers['Idempotency-Key'])
   assert.equal(first.body, provider[1].body)
   assert.equal(first.headers.Authorization, 'Bearer test-fixture')
@@ -181,6 +182,42 @@ test('instructor test uses only the server inbox and never initializes the roste
   state.data.emailEnabled = true
   await call('PUT', { version: state.version, data: state.data }, 'a', 422)
   assert.equal(provider.length, 2)
+})
+
+test('delivery blocks redirects without forwarding credentials or following the new location', async (t) => {
+  const { call, env } = harness(t, true)
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+  for (const status of [301, 302, 303, 307, 308]) {
+    const before = globalThis.fetch.mock.callCount()
+    globalThis.fetch.mock.mockImplementationOnce(async () =>
+      Response.redirect('https://other.invalid/private-location', status),
+    )
+    const result = await call('POST', {}, 'a', 502, '/api/test-delivery')
+    assert.equal(globalThis.fetch.mock.callCount(), before + 1)
+    const [url, init] = globalThis.fetch.mock.calls[before].arguments
+    assert.equal(url, 'https://api.resend.com/emails')
+    assert.equal(init.redirect, 'manual')
+    assert.match(result.error, /redirect.*blocked/)
+    assert.doesNotMatch(JSON.stringify(result), /other.invalid|private-location|test-fixture/)
+  }
+})
+
+test('timeout and unreadable delivery receipts remain unconfirmed without automatic retries', async (t) => {
+  const { call, env } = harness(t, true)
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+  const check = () => call('POST', {}, 'a', 502, '/api/test-delivery')
+  globalThis.fetch.mock.mockImplementationOnce(async () => {
+    throw new DOMException('sensitive provider details', 'TimeoutError')
+  })
+  const timeout = await check()
+  assert.match(timeout.error, /timed out.*provider log/)
+  globalThis.fetch.mock.mockImplementationOnce(
+    async () => new Response('sensitive provider details'),
+  )
+  const malformed = await check()
+  assert.match(malformed.error, /No delivery receipt.*provider log/)
+  assert.doesNotMatch(JSON.stringify([timeout, malformed]), /sensitive|test-fixture/)
+  assert.equal(globalThis.fetch.mock.callCount(), 2)
 })
 
 test('delivery check rejects missing settings, missing sessions, invalid inboxes and student access', async (t) => {

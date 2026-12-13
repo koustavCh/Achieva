@@ -319,6 +319,7 @@ async function submitEmail(
       headers: {
         Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
         'Content-Type': 'application/json',
+        'User-Agent': 'Achieva/1.0',
         'Idempotency-Key': 'achieva/' + key,
       },
       body: JSON.stringify({
@@ -327,20 +328,26 @@ async function submitEmail(
         subject: message.subject,
         text: message.body,
       }),
-      redirect: 'error',
+      // Workers without fetch_redirect_error reject 'error' before sending.
+      // Never follow a Location header with the provider credentials.
+      redirect: 'manual',
       signal: AbortSignal.timeout(8_000),
     })
+    if (response.status >= 300 && response.status < 400)
+      return 'The email provider returned a redirect. It was blocked. Check the provider log.'
     if (!response.ok)
       return (
         'The provider rejected the request (HTTP ' +
         response.status +
         '). Check your sending settings.'
       )
-    const receipt: unknown = await response.json()
+    const receipt: unknown = await response.json().catch(() => null)
     if (!object(receipt) || typeof receipt.id !== 'string' || !receipt.id.trim())
       return 'No delivery receipt was returned. Check the provider log.'
     return undefined
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError')
+      return 'The email provider timed out. Check the provider log before retrying.'
     return 'Delivery could not be confirmed. Check the provider log before retrying.'
   }
 }
