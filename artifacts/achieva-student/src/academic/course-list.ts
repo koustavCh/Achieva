@@ -59,6 +59,32 @@ export const courseOrders = {
   smallest: 'Fewest students',
 }
 export type CourseOrder = keyof typeof courseOrders
+// A dashboard shortcut starts with the exact selection from Overview. Only
+// the same learner's Back/Forward visit may restore a search within that scope.
+export function overviewCourseVisit(
+  params: URLSearchParams,
+  studentId: string | undefined,
+  scope: CourseScope,
+) {
+  return studentId && params.get('from') === 'overview'
+    ? JSON.stringify([studentId, scope.ids])
+    : undefined
+}
+
+export function courseListOptions(saved: unknown, visit?: string) {
+  const record = (saved && typeof saved === 'object' ? saved : {}) as Record<string, unknown>
+  const options = visit && record.visit !== visit ? {} : record
+  const order: CourseOrder =
+    typeof options.order === 'string' && Object.hasOwn(courseOrders, options.order)
+      ? (options.order as CourseOrder)
+      : 'default'
+  return {
+    term: typeof options.term === 'string' ? options.term : '',
+    query: typeof options.query === 'string' ? options.query : '',
+    order,
+  }
+}
+
 export type CourseSummary = ReturnType<typeof courseSummary>
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 export function courseMatches(c: Course, query: string) {

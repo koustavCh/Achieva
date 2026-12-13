@@ -467,7 +467,9 @@ function PlanPage({ student }: { student: Student }) {
     const sunday = shift(today, 6 - ((today.getDay() + 6) % 7))
     return next && localDay(new Date(next.start)) <= localDay(sunday) ? new Date(next.start) : today
   })
-  const [showAll, setShowAll] = useState(false)
+  const [showAll, setShowAll] = useState(
+    () => new URLSearchParams(window.location.search).get('view') === 'all',
+  )
   const [tasksDone, setTasksDone] = useState(false)
   const [showClasses, setShowClasses] = useState(true)
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
@@ -494,7 +496,7 @@ function PlanPage({ student }: { student: Student }) {
   )
   const total = sessions.reduce((n, p) => n + p.minutes, 0)
   const studied = sessions.filter((p) => p.done).reduce((n, p) => n + p.minutes, 0)
-  const overdue = tasks.filter((t) => Date.parse(t.due) < now && !marked.includes(t.id)).length
+  const overdue = tasks.filter((t) => Date.parse(t.due) <= now && !marked.includes(t.id)).length
   function completePlan(p: Plan) {
     void save(
       (d) => setPlanDone(d, p.id, !p.done),
@@ -685,6 +687,7 @@ function PlanPage({ student }: { student: Student }) {
                       dayText(day)}
                 </h2>
                 <span>
+                  {showAll && plans.filter((p) => !p.done).length + ' unfinished · '}
                   {rows.length} {rows.length === 1 ? 'item' : 'items'}
                 </span>
               </div>
@@ -780,8 +783,8 @@ function PlanPage({ student }: { student: Student }) {
                     {taskLabel(t).course} · {t.kind}
                   </span>
                   <strong>{t.title}</strong>
-                  <small className={!tasksDone && Date.parse(t.due) < now ? 'study-warn' : ''}>
-                    {!tasksDone && Date.parse(t.due) < now ? 'Overdue · ' : ''}
+                  <small className={!tasksDone && Date.parse(t.due) <= now ? 'study-warn' : ''}>
+                    {!tasksDone && Date.parse(t.due) <= now ? 'Overdue · ' : ''}
                     {taskLabel(t).due}
                   </small>
                 </div>

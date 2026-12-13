@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { gradeEntryHint, percentShares, upcomingTasks } from './overview-data.ts'
+import { gradeEntryHint, pastDueTasks, percentShares, upcomingTasks } from './overview-data.ts'
 import { unrestricted } from './course-scope.ts'
 import { averageGrade, meanGrade, rawScore } from './types.ts'
 
@@ -67,4 +67,22 @@ test('averages retain score precision until final display', () => {
   assert.equal(averageGrade([]), '—')
   assert.equal(averageGrade([0]), '0.0%')
   assert.equal(averageGrade([80, 80.5]), '80.3%')
+})
+
+test('open student work moves from upcoming to past due exactly once at its deadline', () => {
+  const now = Date.parse('2026-12-13T18:00:00Z')
+  const tasks = [-1, 0, 1, -10, -20].map((offset) => ({
+    id: String(offset),
+    title: String(offset),
+    due: new Date(now + offset).toISOString(),
+  }))
+  const open = new Set(['-1', '0', '1'])
+  for (const delta of [-2, -1, 0, 1, 2]) {
+    const past = pastDueTasks(tasks, now + delta, open).map((task) => task.id)
+    const next = upcomingTasks(tasks, now + delta, open).map((task) => task.id)
+    assert.deepEqual([...past, ...next], ['-1', '0', '1'])
+    assert.ok(past.every((id) => Number(id) <= delta))
+    assert.ok(next.every((id) => Number(id) > delta))
+  }
+  assert.deepEqual(pastDueTasks(tasks, now, new Set()), [])
 })

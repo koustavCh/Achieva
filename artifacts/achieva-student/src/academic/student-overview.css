@@ -1,0 +1,201 @@
+.studentOverview .metricAction {
+  margin-top: auto;
+  padding-top: 12px;
+  font-size: 0.84rem;
+  font-weight: 610;
+  color: var(--blue);
+}
+.studentOverview .acMetric:hover .metricAction,
+.studentOverview .acMetric:focus-visible .metricAction {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.studentOverview .acMetricLabel {
+  padding-right: 36px;
+}
+.overviewAverages .combinedGrade,
+.overviewAverages .gradeCourseRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+  text-align: left;
+  padding: 15px 4px;
+  font-size: 0.94rem;
+}
+.overviewAverages .combinedGrade {
+  border-radius: 10px;
+  background: #e6f7f1;
+  padding: 12px 16px;
+  color: #125849;
+  font-weight: 610;
+}
+.overviewAverages .combinedGrade strong {
+  font-size: 1.4rem;
+}
+.overviewAverages p {
+  margin: 14px 0;
+  font-size: 0.92rem;
+  color: #536178;
+}
+.overviewAverages .gradeCourseRow {
+  border-top: 1px solid var(--line);
+}
+.gradeCourseRow > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.gradeCourseRow small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.gradeCourseRow svg,
+.gradeCourseRow:hover b {
+  color: var(--blue);
+}
+@media (max-width: 1100px) {
+  .studentOverview .acMetricLabel {
+    padding-right: 0;
+  }
+}
+@media (min-width: 641px) and (max-width: 860px) {
+  .studentOverview .acMetricLabel {
+    padding-right: 36px;
+  }
+}
+.trendKinds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 0 -2px;
+}
+.trendKinds button[aria-pressed] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #36445b;
+  background: #f5f7fc;
+  border: 1px solid #e4e9f3;
+  padding: 5px 8px;
+  font-size: 0.84rem;
+  font-weight: 530;
+  border-radius: 7px;
+  min-height: 32px;
+}
+.trendKinds button[aria-pressed='false'] {
+  background: white;
+  color: #64728a;
+  text-decoration: line-through;
+}
+.trendKinds button[aria-pressed]:hover:not(:disabled) {
+  border-color: #99acf9;
+}
+.trendKinds button[aria-pressed]:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.trendKinds button i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.trendKinds button[aria-pressed='false'] i {
+  opacity: 0.4;
+}
+.trendKinds .textLink {
+  padding: 5px 7px;
+}
+.trendHint {
+  font-size: 0.84rem;
+  color: #586780;
+  margin: 11px 0 0;
+}
+.studentOverview .trendPanel .acTitle {
+  flex-wrap: wrap;
+}
+.studentOverview .pastDueTasks {
+  padding-bottom: 10px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.studentOverview .pastDueTasks h2 {
+  color: #a53b39;
+}
+.pastDueTasks .dateBox,
+.pastDueList .dateBox {
+  background: #fff0ed;
+  color: #a43a34;
+}
+.studentOverview .planHint,
+.studentOverview .planFooter {
+  color: #56647b;
+  font-size: 0.875rem;
+}
+.studentOverview .planHint {
+  max-width: 60ch;
+  margin-bottom: 6px;
+}
+.studentOverview .acPlans .acTitle,
+.studentOverview .upcomingPanel .acTitle,
+.studentOverview .planFooter {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.studentOverview .planRow {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 6px 12px;
+}
+.studentOverview .planRow input {
+  width: 19px;
+  height: 19px;
+  accent-color: var(--blue);
+  cursor: pointer;
+  margin: 0;
+}
+.planIdentity {
+  overflow-wrap: anywhere;
+}
+.planIdentity b {
+  font-size: 0.98rem;
+  font-weight: 625;
+}
+.studentOverview .planIdentity p {
+  color: #546179;
+  font-size: 0.875rem;
+}
+.planTiming {
+  color: #4757ac;
+  background: #edf1ff;
+  font-weight: 560;
+  font-size: 0.81rem;
+  padding: 4px 9px;
+  border-radius: 7px;
+  justify-self: start;
+}
+.planTiming[data-state='Unfinished'] {
+  color: #875114;
+  background: #fff4df;
+}
+.planTiming[data-state='In progress'] {
+  color: #0c6957;
+  background: #e2f7f0;
+}
+.studentOverview .planFooter {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+@media (max-width: 520px), (min-width: 861px) and (max-width: 1050px) {
+  .studentOverview .planRow {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .studentOverview .planTiming {
+    grid-column: 2;
+  }
+}

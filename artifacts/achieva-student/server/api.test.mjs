@@ -389,6 +389,21 @@ test('instructor polls pick up student completion and reopening without exposing
     assert.equal(personal.emailConfigured, false)
     assert.equal(await poll(state.version, 204, 'student'), null)
   }
+  // The same version feed carries grade posts, corrections and deletions
+  // back to Student Overview without returning any classmate's grades.
+  for (const points of [0, 91, null]) {
+    const previous = state.version
+    state.data.grades = state.data.grades.filter((g) => g.taskId !== 'new')
+    state.data.grades.push({ studentId: 'peer', taskId: 'new', points: 77 })
+    if (points !== null)
+      state.data.grades.push({ studentId: 'st-01', taskId: 'new', points })
+    state = await put(state)
+    const personal = await poll(previous, 200, 'student')
+    assert.equal(personal.version, state.version)
+    assert.deepEqual(personal.data.grades, state.data.grades.filter((g) => g.studentId === 'st-01'))
+    assert.deepEqual(personal.mail, [])
+    assert.equal(await poll(state.version, 204, 'student'), null)
+  }
   // A valid grant cannot use the unchanged response to bypass roster removal.
   state.data.students = state.data.students.filter((s) => s.id !== 'st-01')
   state.data.grades = state.data.grades.filter((g) => g.studentId !== 'st-01')

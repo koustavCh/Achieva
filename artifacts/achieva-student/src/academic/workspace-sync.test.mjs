@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { announceWorkspaceSave, watchInstructorUpdates } from './workspace-sync.ts'
+import { announceWorkspaceSave, watchWorkspaceUpdates } from './workspace-sync.ts'
 
-function harness(t) {
+function harness(t, profile = fresh.profile) {
   let ready,
     timer,
     editing = false,
@@ -52,12 +52,13 @@ function harness(t) {
     reads.push(options)
     return ready()
   })
-  const stop = watchInstructorUpdates({
+  const stop = watchWorkspaceUpdates({
     token: 'test-token',
+    profile,
     version: 4,
     editing: () => editing,
     apply: (data) => updates.push(data),
-    expired: () => notices.push('expired'),
+    expired: (status) => notices.push(status),
     unavailable: () => notices.push('unavailable'),
   })
   t.after(() => {
@@ -92,7 +93,7 @@ function harness(t) {
 }
 const fresh = {
   version: 5,
-  profile: { role: 'instructor' },
+  profile: { role: 'instructor', studentId: '', expiresAt: 2000000000000 },
   data: { completed: { A: ['q'] } },
   mail: [],
 }
@@ -145,7 +146,7 @@ test('stale versions, another profile, failed requests and expired sessions cann
     throw new Error('Offline')
   })
   await h.step(() => new Response(null, { status: 401 }))
-  assert.deepEqual(h.notices, ['unavailable', 'expired'])
+  assert.deepEqual(h.notices, ['unavailable', 401])
   assert.deepEqual(h.updates, [])
 })
 test('leaving the session cancels a late check and detaches every wake-up listener', async (t) => {
@@ -161,4 +162,44 @@ test('leaving the session cancels a late check and detaches every wake-up listen
   assert.equal(h.delay(), undefined)
   assert.deepEqual(h.updates, [])
   assert.deepEqual(h.notices, [])
+})
+
+const learner = {
+  version: 5,
+  profile: { role: 'student', studentId: 'st-01', expiresAt: fresh.profile.expiresAt },
+  data: {
+    students: [{ id: 'st-01' }],
+    grades: [{ studentId: 'st-01', taskId: 'test', points: 89 }],
+  },
+  mail: [],
+}
+test('a student receives posted grades on an instructor save hint without sharing a snapshot', async (t) => {
+  const h = harness(t, learner.profile)
+  await h.step(unchanged)
+  announceWorkspaceSave()
+  assert.deepEqual(h.saved, ['saved'])
+  assert.equal(h.delay(), 100)
+  await h.step(() => Response.json(learner))
+  assert.deepEqual(h.updates, [learner])
+  assert.deepEqual(h.notices, [])
+})
+test('student checks defer during editing and ignore cross-profile or unfiltered data', async (t) => {
+  const h = harness(t, learner.profile)
+  h.edit(true)
+  await h.step(unchanged)
+  assert.equal(h.reads.length, 0)
+  h.edit(false)
+  for (const result of [
+    fresh,
+    { ...learner, profile: { ...learner.profile, studentId: 'st-02' } },
+    { ...learner, profile: { ...learner.profile, expiresAt: 100 } },
+    { ...learner, data: { students: [{ id: 'st-02' }] } },
+    { ...learner, data: { students: [{ id: 'st-01' }, { id: 'st-02' }] } },
+    { ...learner, mail: [{}] },
+  ]) {
+    await h.step(() => Response.json(result))
+  }
+  assert.deepEqual(h.updates, [])
+  await h.step(() => new Response(null, { status: 403 }))
+  assert.deepEqual(h.notices, ['unavailable', 403])
 })

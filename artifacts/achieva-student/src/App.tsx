@@ -9,7 +9,7 @@ import {
 } from './academic/profile-client'
 import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
-import { announceWorkspaceSave, watchInstructorUpdates } from './academic/workspace-sync'
+import { announceWorkspaceSave, watchWorkspaceUpdates } from './academic/workspace-sync'
 import {
   workspaceRoute,
   newWorkspaceEntry,
@@ -599,6 +599,12 @@ function storeChoice(key: string, value: string) {
   }
 }
 
+function sessionNotice(status: number) {
+  return status === 403
+    ? 'The sample student is no longer available. Sign in as Instructor to review the roster.'
+    : 'Your session expired. Please sign in again.'
+}
+
 function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: string) => void }) {
   const [state, setState] = useState<State>()
   const [route, setRoute] = useState(current)
@@ -633,16 +639,12 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   )
   const previewWarning = useRef(false)
   const version = state?.version
+  const profile = state?.profile
   useEffect(() => {
-    if (
-      version === undefined ||
-      state?.profile.role !== 'instructor' ||
-      view !== 'instructor' ||
-      busy
-    )
-      return
-    return watchInstructorUpdates({
+    if (version === undefined || !profile || busy) return
+    return watchWorkspaceUpdates({
       token,
+      profile,
       version,
       editing: () => lock.current || !!document.querySelector('dialog[open]'),
       apply: (fresh) => {
@@ -651,10 +653,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         setState((prior) => (prior?.version === version ? fresh : prior))
         tick(Date.now())
       },
-      expired: () => leave('Your session expired. Please sign in again.'),
+      expired: (status) => leave(sessionNotice(status)),
       unavailable: () => setToast('Could not check for workspace changes. Retrying automatically.'),
     })
-  }, [version, state?.profile.role, view, busy, token, leave, route])
+  }, [version, profile, view, busy, token, leave, route])
   useEffect(() => {
     if (!state) return
     const refresh = () => tick(Date.now())
@@ -740,11 +742,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     try {
       const res = await fetch('/api/state', { cache: 'no-store', headers: profileHeaders(token) })
       if (res.status === 401 || res.status === 403) {
-        leave(
-          res.status === 403
-            ? 'The sample student is no longer available. Sign in as Instructor to review the roster.'
-            : 'Your session expired. Please sign in again.',
-        )
+        leave(sessionNotice(res.status))
         return
       }
       if (!res.ok)

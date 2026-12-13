@@ -1,5 +1,5 @@
 import { profileHeaders } from './profile-client.ts'
-import type { State } from './types.ts'
+import type { Profile, State } from './types.ts'
 
 // Tabs share a hint, never a session, profile, version, or student data. Each
 // listener must read its own authenticated snapshot. Polling covers devices.
@@ -16,14 +16,15 @@ export function announceWorkspaceSave() {
 
 type Options = {
   token: string
+  profile: Profile
   version: number
   editing: () => boolean
   apply: (updated: State) => void
-  expired: () => void
+  expired: (status: number) => void
   unavailable: () => void
 }
 
-export function watchInstructorUpdates(options: Options) {
+export function watchWorkspaceUpdates(options: Options) {
   let channel: BroadcastChannel | undefined
   let timer: number
   let stopped = false
@@ -51,7 +52,7 @@ export function watchInstructorUpdates(options: Options) {
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
       })
       if (stopped) return
-      if (response.status === 401 || response.status === 403) return options.expired()
+      if (response.status === 401 || response.status === 403) return options.expired(response.status)
       if (!response.ok) throw Error()
       if (response.status === 204) {
         warned = false
@@ -59,7 +60,20 @@ export function watchInstructorUpdates(options: Options) {
       }
       const next: State = await response.json()
       if (stopped || document.hidden) return
-      if (next.profile?.role !== 'instructor' || !Number.isSafeInteger(next.version)) throw Error()
+      // Preview is still an instructor grant. A student grant must stay pinned
+      // to its single learner even if the roster changes in another window.
+      const { role, studentId, expiresAt } = options.profile
+      if (
+        next.profile?.role !== role ||
+        next.profile.studentId !== studentId ||
+        next.profile.expiresAt !== expiresAt ||
+        !Number.isSafeInteger(next.version) ||
+        (role === 'student' &&
+          (next.data.students.length !== 1 ||
+            next.data.students[0].id !== studentId ||
+            next.mail.length !== 0))
+      )
+        throw Error()
       if (next.version <= options.version) return
       if (options.editing()) {
         again = true

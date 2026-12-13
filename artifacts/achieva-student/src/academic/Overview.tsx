@@ -1,5 +1,5 @@
 import { taskQualifier } from './task-details'
-import { signalTaskLabels } from './signal-task-labels'
+import { courseLabels } from './signal-task-labels'
 import { useState, useMemo, useEffect } from 'react'
 import {
   Activity,
@@ -28,10 +28,11 @@ import { CourseFilter } from './CourseFilter'
 import { studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
 import { setPlanDone } from './plan-actions'
-import { gradeEntryHint, percentShares, upcomingTasks } from './overview-data'
+import { gradeEntryHint, pastDueTasks, percentShares, upcomingTasks } from './overview-data'
 import {
   averageGrade,
-  meanGrade,
+  kinds,
+  type Kind,
   isAssigned,
   rawScore,
   dateLabel,
@@ -42,9 +43,10 @@ import {
 } from './types'
 import { MODEL_INFO, riskPercent } from './risk'
 import { useWorkspace, Modal } from './workspace'
+import { gradeTrends, trendStyles } from './grade-trends'
+import './student-overview.css'
 
 const day = 86400000
-const stamp = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const tones = ['#e5eaff', '#fce6d7', '#cef2ea', '#f3e2ff', '#ffdfeb']
 const colors = { Low: '#25b79f', Moderate: '#ffba45', High: '#f16b73' }
 const levels = ['Low', 'Moderate', 'High'] as const
@@ -82,13 +84,12 @@ function useOverview() {
     open.forEach((r) => {
       if (!priority.has(r.studentId)) priority.set(r.studentId, r)
     })
-    const upcoming = upcomingTasks(
-      tasks,
-      Date.now(),
-      personal ? new Set(open.map((r) => r.taskId)) : undefined,
-    )
+    const now = Date.now()
+    const openIds = personal ? new Set(open.map((r) => r.taskId)) : undefined
+    const upcoming = upcomingTasks(tasks, now, openIds)
+    const overdue = openIds ? pastDueTasks(tasks, now, openIds) : []
     const high = [...priority.values()].filter((r) => r.level === 'High')
-    return { selected, list, grades, open, priority, upcoming, high, byId }
+    return { selected, list, grades, open, priority, upcoming, overdue, high, byId, now }
   }, [data, student, view, scope, risks])
 }
 function AddMenu() {
@@ -165,6 +166,7 @@ function Metric({
   value,
   detail,
   tone,
+  action,
   to,
 }: {
   icon: typeof Activity
@@ -172,6 +174,7 @@ function Metric({
   value: string
   detail: string
   tone: string
+  action?: string
   to: string | (() => void)
 }) {
   const { navigate } = useWorkspace()
@@ -186,31 +189,82 @@ function Metric({
       </span>
       <b>{value}</b>
       <span className="acDetail">{detail}</span>
+      {action && <span className="metricAction">{action}</span>}
     </button>
   )
 }
+function CourseAverages({
+  selected,
+  grades,
+  onClose,
+}: Pick<ReturnType<typeof useOverview>, 'selected' | 'grades'> & { onClose: () => void }) {
+  const { navigate, data } = useWorkspace()
+  const names = courseLabels(data.courses)
+  const grouped = new Map<string, number[]>()
+  for (const { task, pct } of grades) {
+    if (!grouped.has(task.courseId)) grouped.set(task.courseId, [])
+    grouped.get(task.courseId)!.push(pct)
+  }
+  return (
+    <Modal title="Course averages" onClose={onClose}>
+      <div className="overviewAverages">
+        <div className="combinedGrade">
+          <span>Average grade</span>
+          <strong>{averageGrade(grades.map((g) => g.pct))}</strong>
+        </div>
+        <p>
+          {grades.length
+            ? 'Each recorded assessment counts equally. Achieva averages the individual percentages across the selected courses. Course weights do not apply here.'
+            : 'Your average will appear when an instructor records a grade in the selected courses.'}
+        </p>
+        {selected.map((course) => {
+          const scores = grouped.get(course.id) ?? []
+          return (
+            <button
+              key={course.id}
+              className="gradeCourseRow"
+              onClick={() =>
+                navigate('/courses?course=' + encodeURIComponent(course.id) + '&from=overview')
+              }
+            >
+              <span>
+                <b>
+                  {names.get(course.id)} · {course.name}
+                </b>
+                <small>
+                  {scores.length
+                    ? scores.length + (scores.length === 1 ? ' recorded grade' : ' recorded grades')
+                    : 'No recorded grades'}
+                </small>
+              </span>
+              <strong>{averageGrade(scores)}</strong>
+              <ChevronRight size={16} aria-hidden />
+            </button>
+          )
+        })}
+        <div className="actions">
+          <button className="btn" onClick={onClose}>
+            Close
+          </button>
+          <button className="btn primary" onClick={() => navigate('/courses?from=overview')}>
+            View courses
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] }) {
   const [weeks, setWeeks] = useState(8)
-  const series = useMemo(() => {
-    const end = new Date()
-    end.setHours(23, 59, 59, 999)
-    return Array.from({ length: weeks }, (_, i) => {
-      const last = new Date(end)
-      last.setDate(last.getDate() - 7 * (weeks - i - 1))
-      const first = new Date(last)
-      first.setDate(last.getDate() - 7)
-      const current = grades.filter(
-        (g) => Date.parse(g.task.due) > +first && Date.parse(g.task.due) <= +last,
-      )
-      const mean = (kind: string) => {
-        const marks = current.filter((g) => g.task.kind === kind)
-        return meanGrade(marks.map((g) => g.pct))
-      }
-      return { name: stamp(last), Quizzes: mean('Quiz'), Assignments: mean('Assignment') }
-    })
-  }, [weeks, grades])
+  const { view } = useWorkspace()
+  const personal = view === 'student'
+  const [visible, setVisible] = useState<Kind[]>(kinds)
+  const shown: Kind[] = personal ? visible : ['Quiz', 'Assignment']
+  const today = new Date().setHours(0, 0, 0, 0)
+  const series = useMemo(() => gradeTrends(grades, weeks, today), [weeks, grades, today])
   const marks = series
-    .flatMap((s) => [s.Quizzes, s.Assignments])
+    .flatMap((point) => shown.map((kind) => point[trendStyles[kind].label]))
     .filter((v): v is number => v !== null)
   const low = Math.min(60, Math.max(0, Math.floor((Math.min(...marks) - 2) / 10) * 10))
   const ticks = Array.from({ length: 1 + (100 - low) / 10 }, (_, i) => low + i * 10)
@@ -230,27 +284,58 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
           ))}
         </select>
       </div>
-      <div className="chartKey">
-        <span>
-          <i />
-          Quizzes
-        </span>
-        <span>
-          <i />
-          Assignments
-        </span>
-      </div>
+      {personal ? (
+        <div className="trendKinds" role="group" aria-label="Assessment types shown on the chart">
+          {kinds.map((kind) => {
+            const { label, color } = trendStyles[kind]
+            const pressed = visible.includes(kind)
+            return (
+              <button
+                key={kind}
+                aria-pressed={pressed}
+                disabled={pressed && visible.length === 1}
+                onClick={() =>
+                  setVisible(kinds.filter((k) => (k === kind ? !pressed : visible.includes(k))))
+                }
+              >
+                <i style={{ background: color }} />
+                {label}
+              </button>
+            )
+          })}
+          {visible.length !== kinds.length && (
+            <button className="textLink" onClick={() => setVisible(kinds)}>
+              Show all
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="chartKey">
+          <span>
+            <i />
+            Quizzes
+          </span>
+          <span>
+            <i />
+            Assignments
+          </span>
+        </div>
+      )}
       <div className="gradeChart" aria-label="Average grade percentages by week ending">
         {!marks.length ? (
-          <div className="blank">No quiz or assignment grades in this period.</div>
+          <div className="blank">
+            {personal
+              ? 'No grades for the selected types in this period.'
+              : 'No quiz or assignment grades in this period.'}
+          </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={series} margin={{ top: 9, left: 0, right: 20, bottom: 1 }}>
               <defs>
-                {['#4766f2', '#1bb2a5'].map((color, i) => (
-                  <linearGradient key={i} id={'grade' + i} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={color} stopOpacity={0.15} />
-                    <stop offset="98%" stopColor={color} stopOpacity={0.006} />
+                {shown.map((kind) => (
+                  <linearGradient key={kind} id={'grade' + kind} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={trendStyles[kind].color} stopOpacity={0.15} />
+                    <stop offset="98%" stopColor={trendStyles[kind].color} stopOpacity={0.006} />
                   </linearGradient>
                 ))}
               </defs>
@@ -283,15 +368,15 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
                   fontSize: 13,
                 }}
               />
-              {['Quizzes', 'Assignments'].map((key, i) => (
+              {shown.map((kind) => (
                 <Area
-                  key={key}
+                  key={kind}
                   isAnimationActive={false}
-                  dataKey={key}
+                  dataKey={trendStyles[kind].label}
                   type="monotone"
                   strokeWidth={2.8}
-                  stroke={i ? '#18ad9e' : '#405ff2'}
-                  fill={'url(#grade' + i + ')'}
+                  stroke={trendStyles[kind].color}
+                  fill={'url(#grade' + kind + ')'}
                   dot={{ r: 3.4, strokeWidth: 2, fill: '#fff' }}
                   activeDot={{ r: 5 }}
                 />
@@ -300,6 +385,11 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
           </ResponsiveContainer>
         )}
       </div>
+      {personal && (
+        <p className="trendHint">
+          Weekly averages use task due dates. Select a type to hide or show it.
+        </p>
+      )}
     </section>
   )
 }
@@ -440,6 +530,7 @@ function RiskTag({ r }: { r?: Risk }) {
 }
 function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boolean }) {
   const { view, navigate, data } = useWorkspace()
+  const names = courseLabels(data.courses)
   return tasks.map((t) => {
     const due = new Date(t.due)
     return (
@@ -459,7 +550,7 @@ function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boole
         <span className="dueTitle">
           <b>{t.title}</b>
           <span>
-            {data.courses.find((c) => c.id === t.courseId)?.code} · {t.kind} ·{' '}
+            {names.get(t.courseId)} · {t.kind} ·{' '}
             {taskQualifier(t, data.tasks, '') || (
               <>
                 {expanded &&
@@ -479,9 +570,43 @@ function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boole
     )
   })
 }
-function Upcoming({ tasks, onOpen }: { tasks: Task[]; onOpen: () => void }) {
+function PastDue({ tasks }: { tasks: Task[] }) {
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <section className="pastDueTasks">
+      <div className="acTitle">
+        <h2>Past due · {tasks.length}</h2>
+        {tasks.length > 2 && (
+          <button className="textLink" onClick={() => setExpanded(true)}>
+            View all overdue
+          </button>
+        )}
+      </div>
+      <TaskRows tasks={tasks.slice(0, 2)} />
+      {expanded && (
+        <Modal title="Past due tasks" onClose={() => setExpanded(false)}>
+          <div className="allDeadlines pastDueList">
+            <p>Open a task to review its risk estimate or plan study time.</p>
+            <TaskRows tasks={tasks} expanded />
+          </div>
+        </Modal>
+      )}
+    </section>
+  )
+}
+
+function Upcoming({
+  tasks,
+  overdue,
+  onOpen,
+}: {
+  tasks: Task[]
+  overdue?: Task[]
+  onOpen: () => void
+}) {
   return (
     <section className="panel upcomingPanel">
+      {!!overdue?.length && <PastDue tasks={overdue} />}
       <div className="acTitle">
         <h2>Upcoming tasks</h2>
         <button className="textLink" onClick={onOpen}>
@@ -538,7 +663,8 @@ function UpcomingList({
 }
 export function Overview() {
   const { view, data, student, navigate, scope, save, busy } = useWorkspace()
-  const { selected, list, grades, open, priority, high, upcoming, byId } = useOverview()
+  const { selected, list, grades, open, priority, high, upcoming, overdue, byId, now } =
+    useOverview()
   const personal = view === 'student',
     teach = view === 'instructor'
   let enrollmentDetail =
@@ -553,10 +679,7 @@ export function Overview() {
     enrollmentDetail =
       (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
   const watched = [...priority.values()].filter((r) => r.level !== 'Low').slice(0, 5)
-  const taskLabel = useMemo(
-    () => signalTaskLabels(data.tasks, data.courses),
-    [data.tasks, data.courses],
-  )
+  const courseNames = useMemo(() => courseLabels(data.courses), [data.courses])
   const plans = data.plans
     .filter(
       (p) =>
@@ -565,13 +688,18 @@ export function Overview() {
         (!p.taskId || byId.has(p.taskId)) &&
         !p.done,
     )
-    .sort((a, b) => a.start.localeCompare(b.start))
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+  const [showGrades, setGrades] = useState(false)
+  const enrolled = personal
+    ? data.courses.filter((c) => student?.courseIds.includes(c.id)).length
+    : 0
+  const minutes = plans.reduce((sum, plan) => sum + plan.minutes, 0)
   const [showUpcoming, setUpcoming] = useState(false)
   const openUpcoming = () => setUpcoming(true)
   const highCount = open.filter((r) => r.level === 'High').length
   const thisWeek = upcoming.filter((t) => Date.parse(t.due) <= Date.now() + 7 * day).length
   return (
-    <div className="overview">
+    <div className={personal ? 'overview studentOverview' : 'overview'}>
       <div className="pageHead">
         <div>
           <h1>{personal ? 'Welcome, ' + student?.name.split(' ')[0] : 'Instructor overview'}</h1>
@@ -595,8 +723,15 @@ export function Overview() {
             icon={BookOpen}
             label="My courses"
             value={String(selected.length)}
-            detail="Enrolled sections"
-            to="/courses"
+            detail={
+              scope.ids.length
+                ? 'Selected from ' + enrolled + (enrolled === 1 ? ' course' : ' courses')
+                : selected.length === 1
+                  ? 'Enrolled section'
+                  : 'Enrolled sections'
+            }
+            action="View courses"
+            to="/courses?from=overview"
             tone="iris"
           />
         ) : (
@@ -614,7 +749,8 @@ export function Overview() {
           label="Average grade"
           value={averageGrade(grades.map((g) => g.pct))}
           detail={grades.length + (grades.length === 1 ? ' recorded grade' : ' recorded grades')}
-          to={teach ? '/gradebook' : '/courses'}
+          action={personal ? 'Compare courses' : undefined}
+          to={teach ? '/gradebook' : () => setGrades(true)}
           tone="mint"
         />
         <Metric
@@ -626,6 +762,7 @@ export function Overview() {
               ? 'Of ' + open.length + (open.length === 1 ? ' open task' : ' open tasks')
               : highCount + (highCount === 1 ? ' high-risk estimate' : ' high-risk estimates')
           }
+          action={personal ? 'View high risk' : undefined}
           to="/risk?level=High"
           tone="peach"
         />
@@ -633,11 +770,21 @@ export function Overview() {
           icon={personal ? CalendarDays : ClipboardList}
           label={personal ? 'Study plans' : 'Upcoming tasks'}
           value={String(personal ? plans.length : upcoming.length)}
-          detail={personal ? 'Planned sessions' : thisWeek + ' due in the next 7 days'}
-          to={personal ? '/planner' : openUpcoming}
+          detail={
+            personal
+              ? plans.length
+                ? minutes + ' min unfinished'
+                : 'No unfinished sessions'
+              : thisWeek + ' due in the next 7 days'
+          }
+          action={personal ? 'View all plans' : undefined}
+          to={personal ? '/planner?view=all' : openUpcoming}
           tone="mauve"
         />
       </div>
+      {personal && showGrades && (
+        <CourseAverages selected={selected} grades={grades} onClose={() => setGrades(false)} />
+      )}
       <div className="overviewGrid">
         <Chart grades={grades} />
         <RiskChart open={open} />
@@ -649,14 +796,30 @@ export function Overview() {
                 Study planner
               </button>
             </div>
+            {plans.length > 0 && (
+              <p className="planHint">
+                Check a session when you finish studying. This leaves any linked task unchanged.
+              </p>
+            )}
             {plans.length ? (
               plans.slice(0, 5).map((p) => {
                 const linked = p.taskId && byId.get(p.taskId)
-                const qualifier = linked ? taskLabel(linked).qualifier : ''
+                const course = courseNames.get(p.courseId) ?? p.courseId
+                const context = linked
+                  ? course + ' · ' + linked.title + taskQualifier(linked, data.tasks)
+                  : course
+                const time = dateLabel(p.start) + ' · ' + p.minutes + ' min'
+                const start = Date.parse(p.start)
+                const status =
+                  start > now
+                    ? 'Scheduled'
+                    : start + p.minutes * 60_000 > now
+                      ? 'In progress'
+                      : 'Unfinished'
                 return (
                   <div className="planRow" key={p.id}>
                     <input
-                      aria-label={'Complete ' + p.title + qualifier}
+                      aria-label={'Complete ' + p.title + ' · ' + context + ' · ' + time}
                       type="checkbox"
                       disabled={busy}
                       checked={false}
@@ -664,18 +827,14 @@ export function Overview() {
                         void save((d) => setPlanDone(d, p.id, true), 'Study session completed')
                       }
                     />
-                    <div>
+                    <div className="planIdentity">
                       <b>{p.title}</b>
-                      <p>
-                        {dateLabel(p.start)} · {p.minutes} min
-                      </p>
-                      {linked && qualifier && (
-                        <p>
-                          Linked task · {linked.title}
-                          {qualifier}
-                        </p>
-                      )}
+                      <p>{context}</p>
+                      <p>{time}</p>
                     </div>
+                    <span className="planTiming" data-state={status}>
+                      {status}
+                    </span>
                   </div>
                 )
               })
@@ -688,6 +847,16 @@ export function Overview() {
                   onClick={() => navigate('/planner?new=1')}
                 >
                   Add a study plan
+                </button>
+              </div>
+            )}
+            {plans.length > 0 && (
+              <div className="planFooter">
+                <span>
+                  {Math.min(plans.length, 5)} of {plans.length} unfinished
+                </span>
+                <button className="textLink" onClick={() => navigate('/planner?view=all')}>
+                  View all plans
                 </button>
               </div>
             )}
@@ -746,7 +915,7 @@ export function Overview() {
             )}
           </section>
         )}
-        <Upcoming tasks={upcoming} onOpen={openUpcoming} />
+        <Upcoming tasks={upcoming} overdue={overdue} onOpen={openUpcoming} />
         {showUpcoming && (
           <UpcomingList
             tasks={upcoming}

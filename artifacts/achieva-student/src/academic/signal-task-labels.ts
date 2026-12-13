@@ -12,10 +12,7 @@ function duplicates(keys: string[]) {
   return repeated
 }
 
-// Use the full workspace so narrowing a list never removes a distinguishing label.
-// Format once per displayed task, even when many students share it.
-export function signalTaskLabels(tasks: readonly Task[], courses: readonly Course[]) {
-  const titles = duplicates(tasks.map((t) => searchKey(t.title)))
+export function courseLabels(courses: readonly Course[]) {
   const codes = new Map<string, string>()
   const sectionKey = (c: Course) => JSON.stringify([searchKey(c.code), searchKey(c.section || '')])
   const duplicateCodes = duplicates(courses.map((c) => searchKey(c.code)))
@@ -27,6 +24,14 @@ export function signalTaskLabels(tasks: readonly Task[], courses: readonly Cours
     if (duplicateSections.has(sectionKey(course))) code += ' · ' + course.id
     codes.set(course.id, code)
   }
+  return codes
+}
+
+// Use the full workspace so narrowing a list never removes a distinguishing label.
+// Format once per displayed task, even when many students share it.
+export function signalTaskLabels(tasks: readonly Task[], courses: readonly Course[]) {
+  const titles = duplicates(tasks.map((t) => searchKey(t.title)))
+  const codes = courseLabels(courses)
   const labels = new Map<string, { due: string; course: string; qualifier: string }>()
   return (task: Task) => {
     const saved = labels.get(task.id)

@@ -32,3 +32,10 @@ export function upcomingTasks(tasks: Task[], now: number, openIds?: Set<string>)
     .filter((t) => Date.parse(t.due) > now && (!openIds || openIds.has(t.id)))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || a.title.localeCompare(b.title))
 }
+
+// Only ungraded, unfinished student work belongs in the overdue list.
+export function pastDueTasks(tasks: Task[], now: number, openIds: Set<string>) {
+  return tasks
+    .filter((t) => openIds.has(t.id) && Date.parse(t.due) <= now)
+    .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || a.title.localeCompare(b.title))
+}

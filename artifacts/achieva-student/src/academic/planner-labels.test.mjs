@@ -10,7 +10,11 @@ import { taskDescription } from './task-details.ts'
 // Render the actual components without a browser or a development server.
 const loader = registerHooks({
   resolve(name, context, next) {
-    if (context.parentURL?.endsWith('.tsx') && name.startsWith('.') && !/\.(ts|tsx|css)$/.test(name)) {
+    if (
+      context.parentURL?.endsWith('.tsx') &&
+      name.startsWith('.') &&
+      !/\.(ts|tsx|css)$/.test(name)
+    ) {
       name += existsSync(new URL(name + '.tsx', context.parentURL)) ? '.tsx' : '.ts'
     }
     return next(name, context)
@@ -31,6 +35,7 @@ const loader = registerHooks({
 })
 const { Context } = await import('./workspace.tsx')
 const { Planner, Alerts } = await import('./Planner.tsx')
+const { Overview } = await import('./Overview.tsx')
 loader.deregister()
 
 const student = { id: 'student', courseIds: ['bio'] }
@@ -71,7 +76,7 @@ function render(page, completed = []) {
 }
 
 test('planner and alert actions disambiguate assessments even after an identical task is completed', (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(due) })
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(due) - 1 })
   globalThis.window = { location: { search: '' } }
   t.after(() => {
     delete globalThis.window
@@ -95,6 +100,12 @@ test('planner and alert actions disambiguate assessments even after an identical
     assert.ok(planner.includes('<small class="">' + detail + '</small>'))
     assert.ok(inbox.includes('aria-label="Make a plan for ' + key + '"'))
     assert.ok(inbox.includes('aria-label="Edit Study for ' + key + '"'))
+  }
+  t.mock.timers.tick(1)
+  const atDeadline = render(Planner)
+  for (const task of tasks) {
+    const detail = taskDescription(task, tasks)
+    assert.ok(atDeadline.includes('<small class="study-warn">Overdue · ' + detail + '</small>'))
   }
   const remaining = render(Planner, [tasks[0].id])
   assert.doesNotMatch(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref a123456"/)
@@ -133,4 +144,103 @@ test('recurring meetings use the saved course location on consecutive weeks', (t
   assert.match(page(), /Online/)
   course.room = ''
   assert.match(page(), /Science Hall 204/)
+})
+
+function renderOverview(sessions, courseList, assignments, risks = []) {
+  const learner = { ...student, name: 'Sample Learner', courseIds: courseList.map((c) => c.id) }
+  const data = {
+    students: [learner],
+    courses: courseList,
+    tasks: assignments,
+    plans: sessions,
+    grades: [],
+    completed: {},
+    reminders: [],
+  }
+  const value = { data, student: learner, view: 'student', risks, scope: { ids: [], match: 'any' } }
+  return renderToStaticMarkup(createElement(Context.Provider, { value }, createElement(Overview)))
+}
+
+test('matching plan titles expose course and linked work in the row and checkbox name', () => {
+  const courses = [course, { id: 'cs', code: 'CS 301', name: 'Algorithms' }]
+  const work = courses.map((c, i) => ({
+    ...tasks[i],
+    courseId: c.id,
+    title: i ? 'Graph theory' : 'Cell biology',
+  }))
+  const sessions = work.map((task, i) => ({
+    ...plans[i],
+    courseId: task.courseId,
+    taskId: task.id,
+    title: 'Review',
+  }))
+  const html = renderOverview(sessions, courses, work)
+  for (const text of ['BIO 115 · Cell biology', 'CS 301 · Graph theory']) {
+    assert.ok(html.includes('aria-label="Complete Review · ' + text))
+    assert.ok(html.split(text).length >= 3, 'show the same identifying context in the row')
+  }
+})
+
+test('overview identifies duplicate sections, unlinked plans and same-deadline assessments', () => {
+  const courses = [
+    { ...course, section: '01' },
+    { ...course, id: 'other-bio', section: '02' },
+  ]
+  const other = { ...plans[0], id: 'plan4', courseId: 'other-bio', taskId: undefined }
+  const html = renderOverview([...plans, other], courses, tasks)
+  assert.match(html, /BIO 115 · Section 02/)
+  assert.match(html, /BIO 115 · Section 01 · Reading quiz/)
+  assert.match(html, /Ref a123456/)
+  assert.match(html, /Ref b123456/)
+})
+
+test('Overview orders sessions by actual time across older offsets', () => {
+  const sessions = [
+    { ...plans[0], title: 'Later session', start: '2026-12-16T10:00:00-05:00' },
+    { ...plans[1], title: 'Earlier session', start: '2026-12-16T14:30:00Z' },
+  ]
+  const html = renderOverview(sessions, [course], tasks)
+  assert.ok(html.includes('Later session') && html.indexOf('Earlier session') >= 0)
+  assert.ok(html.indexOf('Earlier session') < html.indexOf('Later session'))
+})
+
+test('all-plans link includes sessions outside this week while normal planner opens Week', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-17T16:00:00Z') })
+  globalThis.window = { location: { search: '?view=all' } }
+  t.after(() => {
+    delete globalThis.window
+  })
+  const all = render(Planner)
+  assert.ok(all.includes('All study plans'))
+  assert.ok(all.includes('Study for Reading quiz'))
+  window.location.search = ''
+  assert.ok(!render(Planner).includes('All study plans'))
+})
+
+test('Student Overview presents four shortcuts, all assessment types and separate deadline lists', (t) => {
+  const now = Date.parse(due)
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const assignments = [
+    { ...tasks[0], title: 'Just due' },
+    { ...tasks[1], title: 'Future work', due: new Date(now + 1).toISOString() },
+  ]
+  const signals = assignments.map((task) => ({
+    studentId: student.id,
+    taskId: task.id,
+    probability: 0.72,
+    level: 'High',
+  }))
+  const html = renderOverview(plans.slice(0, 2), [course], assignments, signals)
+  for (const action of ['View courses', 'Compare courses', 'View high risk', 'View all plans']) {
+    assert.ok(html.includes('class="metricAction">' + action))
+  }
+  for (const type of ['Quizzes', 'Assignments', 'Exams', 'Projects', 'Labs', 'Other']) {
+    assert.ok(html.includes(type + '</button>'))
+  }
+  assert.ok(html.includes('90 min unfinished'))
+  assert.equal((html.match(/data-state="In progress"/g) || []).length, 2)
+  const [past, future] = html.split('Past due · 1').at(-1).split('Upcoming tasks')
+  assert.ok(html.includes('Past due · 1'))
+  assert.ok(past.includes('Just due') && !past.includes('Future work'))
+  assert.ok(future.includes('Future work') && !future.includes('Just due'))
 })

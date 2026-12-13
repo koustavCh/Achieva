@@ -27,6 +27,8 @@ import { studentLabel } from './student-identity'
 import {
   courseSummary,
   courseMatches,
+  courseListOptions,
+  overviewCourseVisit,
   courseOrders,
   compareCourses,
   type CourseOrder,
@@ -116,36 +118,33 @@ function WeekPicker({
 
 export function Courses() {
   const { data, catalog, view, student, scope, navigate, setCourseId } = useWorkspace()
-  const menuKey = 'ach-course-list-' + (view === 'student' ? student?.id : view)
+  const learner = view === 'student'
+  const menuKey = 'ach-course-list-' + (learner ? student?.id : view)
+  const params = new URLSearchParams(location.search)
+  const visit = overviewCourseVisit(params, learner ? student?.id : undefined, scope)
+  const listPath = visit ? '/courses?from=overview' : '/courses'
   const [options, setOptions] = useState(() => {
-    const defaults = { query: '', term: '', order: 'default' as CourseOrder }
     try {
-      const parsed = JSON.parse(sessionStorage.getItem(menuKey) || '{}')
-      return {
-        ...defaults,
-        term: typeof parsed.term === 'string' ? parsed.term : '',
-        query: typeof parsed.query === 'string' ? parsed.query : '',
-        order: Object.hasOwn(courseOrders, parsed.order)
-          ? (parsed.order as CourseOrder)
-          : defaults.order,
-      }
+      return visit
+        ? courseListOptions(history.state?.overviewCourses, visit)
+        : courseListOptions(JSON.parse(sessionStorage.getItem(menuKey) || '{}'))
     } catch {
-      return defaults
+      return courseListOptions(null)
     }
   })
   const { query, order } = options
   useEffect(() => {
     try {
-      sessionStorage.setItem(menuKey, JSON.stringify(options))
+      if (visit) {
+        history.replaceState({ ...history.state, overviewCourses: { visit, ...options } }, '')
+      } else sessionStorage.setItem(menuKey, JSON.stringify(options))
     } catch {
       /* optional */
     }
-  }, [menuKey, options])
+  }, [menuKey, visit, options])
   const setQuery = (query: string) => setOptions({ ...options, query })
   const teach = view === 'instructor'
-  const [creating, setCreating] = useState(
-    () => teach && new URLSearchParams(location.search).get('new') === '1',
-  )
+  const [creating, setCreating] = useState(() => teach && params.get('new') === '1')
   useEffect(() => {
     if (creating && location.search === '?new=1')
       history.replaceState(history.state, '', '/courses')
@@ -166,9 +165,7 @@ export function Courses() {
     setArchived(value)
   }
   const [status, setStatus] = useState('all')
-  const learner = view === 'student'
-  const selected =
-    new URLSearchParams(location.search).get('course') ?? location.pathname.split('/courses/')[1]
+  const selected = params.get('course') ?? location.pathname.split('/courses/')[1]
   const courses = catalog.courses.filter(
     (c) => !!c.archived === archived && (!learner || student?.courseIds.includes(c.id)),
   )
@@ -182,7 +179,7 @@ export function Courses() {
       <div className="acPages panel">
         <h2>Course unavailable</h2>
         <p className="acNote">This section is archived, removed or outside your enrollments.</p>
-        <button className="btn" onClick={() => navigate('/courses')}>
+        <button className="btn" onClick={() => navigate(listPath)}>
           Back to courses
         </button>
       </div>
@@ -191,6 +188,7 @@ export function Courses() {
     return (
       <CoursePage
         key={found.id}
+        listPath={listPath}
         after={(value) => {
           showArchive(value)
           setOptions({ ...options, term: '', query: '' })
@@ -374,7 +372,11 @@ export function Courses() {
           <button
             key={c.id}
             className="panel acBox acCourse"
-            onClick={() => navigate('/courses?course=' + encodeURIComponent(c.id))}
+            onClick={() =>
+              navigate(
+                '/courses?course=' + encodeURIComponent(c.id) + (visit ? '&from=overview' : ''),
+              )
+            }
           >
             <span className="acSpread">
               <span className={'acCode acTone-' + c.color}>
@@ -425,10 +427,12 @@ export function Courses() {
 }
 
 function CoursePage({
+  listPath,
   course,
   learner,
   after,
 }: {
+  listPath: string
   course: Course
   learner?: Student
   after: (archived: boolean) => void
@@ -492,7 +496,7 @@ function CoursePage({
     : [{ title: 'Assessment results', items: [...tasks].reverse() }]
   return (
     <div className="acPages">
-      <button className="acLink acBack" onClick={() => navigate('/courses')}>
+      <button className="acLink acBack" onClick={() => navigate(listPath)}>
         <ChevronLeft size={16} /> Back to courses
       </button>
       <div className="pageHead">

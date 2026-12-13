@@ -630,6 +630,8 @@ export function Signals() {
             message={
               !rows.length
                 ? 'No enrolled tasks to assess yet.'
+                : isStudent && justOpen && level.length === 1 && !query && !kind.length && !focus && !taskFilter
+                  ? 'No open tasks at ' + level[0].toLowerCase() + ' risk in these courses. Choose All levels to review other open tasks.'
                 : justOpen && !filterActive
                   ? 'No open tasks here. Choose All tasks to include completed and graded work.'
                   : 'No tasks match these filters.'

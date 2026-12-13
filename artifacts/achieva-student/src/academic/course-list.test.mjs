@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { courseMatches, compareCourses, courseSummary } from './course-list.ts'
+import {
+  courseMatches,
+  compareCourses,
+  courseSummary,
+  courseListOptions,
+  overviewCourseVisit,
+} from './course-list.ts'
 import { unrestricted } from './course-scope.ts'
 const c = {
   code: 'CS 301',
@@ -170,4 +176,26 @@ test('weighted category means, missing categories and inactive records are expli
   assert(
     csvText([[' +formula', 'a,"b"', '@formula']]).includes('"\' +formula","a,""b""","\'@formula"'),
   )
+})
+
+test('Overview preserves its course scope independently of previous Courses searches', () => {
+  const params = new URLSearchParams('from=overview')
+  const scope = { ids: ['bio'], match: 'any' }
+  const visit = overviewCourseVisit(params, 's', scope)
+  const old = { query: 'CS 301', term: 'Spring 2026', order: 'code' }
+  const fresh = { query: '', term: '', order: 'default' }
+  assert.ok(visit)
+  assert.deepEqual(courseListOptions(old, visit), fresh)
+  assert.deepEqual(courseListOptions(old, overviewCourseVisit(params, undefined, scope)), old)
+  assert.deepEqual(
+    courseListOptions(old, overviewCourseVisit(new URLSearchParams(), 's', scope)),
+    old,
+  )
+
+  const options = { query: 'BIO', term: 'Fall 2026', order: 'name' }
+  const saved = { visit, ...options }
+  assert.deepEqual(courseListOptions(saved, visit), options)
+  assert.deepEqual(courseListOptions(saved, overviewCourseVisit(params, 't', scope)), fresh)
+  assert.deepEqual(courseListOptions(saved, overviewCourseVisit(params, 's', unrestricted)), fresh)
+  assert.deepEqual(courseListOptions({ visit, query: {}, term: 4, order: 'invalid' }, visit), fresh)
 })
