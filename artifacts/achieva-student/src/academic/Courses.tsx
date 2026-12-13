@@ -1,6 +1,12 @@
-import { useState } from 'react'
+import { Performance, CompareCourses } from './CourseReports'
+import { taskDescription } from './task-details'
+import { SectionRoster } from './SectionRoster'
+import { termLabel, termOrder } from './course-identity'
+import { CourseEditor, CourseActions } from './CourseEditor'
+import { useEffect, useState } from 'react'
 import { addDays, format, isSameDay, startOfWeek } from 'date-fns'
 import {
+  Activity,
   BookOpen,
   CalendarDays,
   CalendarPlus,
@@ -20,15 +26,20 @@ import { advisorEvents } from '../advisor-data'
 import { useWorkspace, Modal } from './workspace'
 import { CourseFilter } from './CourseFilter'
 import { studentLabel } from './student-identity'
-import { includesCourse, matchesStudent, unrestricted, type CourseScope } from './course-scope'
+import {
+  courseSummary,
+  courseMatches,
+  courseOrders,
+  compareCourses,
+  type CourseOrder,
+} from './course-list'
+import { includesCourse, unrestricted } from './course-scope'
 import {
   averageGrade,
   dateLabel,
   isAssigned,
-  rawScore,
   gradePercent,
   type Course,
-  type Data,
   type Plan,
   type Student,
 } from './types'
@@ -53,26 +64,6 @@ const shortName = (name: string) =>
     .map((s, i) => (i ? s.slice(0, 1) + '.' : s))
     .join(' ')
 
-function courseSummary(data: Data, course: Course, scope: CourseScope, learner?: Student) {
-  const roster = learner
-    ? [learner]
-    : data.students.filter((s) => s.courseIds.includes(course.id) && matchesStudent(scope, s))
-  const students = new Map(roster.map((s) => [s.id, s]))
-  const tasks = data.tasks
-    .filter((t) => t.courseId === course.id && (!learner || isAssigned(learner, t)))
-    .sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
-  const taskMap = new Map(tasks.map((t) => [t.id, t]))
-  const grades = data.grades.flatMap((g) => {
-    const student = students.get(g.studentId)
-    const task = taskMap.get(g.taskId)
-    return student && task && isAssigned(student, task) ? [{ ...g, pct: rawScore(g, task) }] : []
-  })
-  const done = new Set(
-    learner ? [...(data.completed[learner.id] ?? []), ...grades.map((g) => g.taskId)] : [],
-  )
-  const active = tasks.filter((t) => !done.has(t.id))
-  return { tasks, grades, roster, done, active, avg: averageGrade(grades.map((g) => g.pct)) }
-}
 function Find({
   text,
   value,
@@ -126,20 +117,115 @@ function WeekPicker({
 }
 
 export function Courses() {
-  const { data, view, student, scope, navigate } = useWorkspace()
-  const [query, setQuery] = useState('')
+  const { data, catalog, view, student, scope, navigate, setCourseId } = useWorkspace()
+  const menuKey = 'ach-course-list-' + (view === 'student' ? student?.id : view)
+  const [options, setOptions] = useState(() => {
+    const defaults = { query: '', term: '', order: 'default' as CourseOrder }
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem(menuKey) || '{}')
+      return {
+        ...defaults,
+        term: typeof parsed.term === 'string' ? parsed.term : '',
+        query: typeof parsed.query === 'string' ? parsed.query : '',
+        order: Object.hasOwn(courseOrders, parsed.order)
+          ? (parsed.order as CourseOrder)
+          : defaults.order,
+      }
+    } catch {
+      return defaults
+    }
+  })
+  const { query, order } = options
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(menuKey, JSON.stringify(options))
+    } catch {
+      /* optional */
+    }
+  }, [menuKey, options])
+  const setQuery = (query: string) => setOptions({ ...options, query })
+  const teach = view === 'instructor'
+  const [creating, setCreating] = useState(
+    () => teach && new URLSearchParams(location.search).get('new') === '1',
+  )
+  useEffect(() => {
+    if (creating && location.search === '?new=1')
+      history.replaceState(history.state, '', '/courses')
+  }, [creating])
+  const [archived, setArchived] = useState(() => {
+    try {
+      return teach && sessionStorage.getItem('ach-archive') === 'yes'
+    } catch {
+      return false
+    }
+  })
+  const showArchive = (value: boolean) => {
+    try {
+      sessionStorage.setItem('ach-archive', value ? 'yes' : 'no')
+    } catch {
+      /* optional */
+    }
+    setArchived(value)
+  }
   const [status, setStatus] = useState('all')
   const learner = view === 'student'
   const selected =
     new URLSearchParams(location.search).get('course') ?? location.pathname.split('/courses/')[1]
-  const courses = data.courses.filter((c) => !learner || student?.courseIds.includes(c.id))
-  const found = courses.find((c) => c.id === selected)
-  if (found) return <CoursePage course={found} learner={learner ? student : undefined} />
-  const pinned = (c: Course) => learner && data.preferences[student?.id + ':favorite:' + c.id] === 'yes'
+  const courses = catalog.courses.filter(
+    (c) => !!c.archived === archived && (!learner || student?.courseIds.includes(c.id)),
+  )
+  const terms = [
+    ...new Set([...courses].sort((a, b) => termOrder(b) - termOrder(a)).map(termLabel)),
+  ]
+  const term = terms.includes(options.term) ? options.term : ''
+  const found = (teach ? catalog.courses : courses).find((c) => c.id === selected)
+  if (selected && !found)
+    return (
+      <div className="acPages panel">
+        <h2>Course unavailable</h2>
+        <p className="acNote">This section is archived, removed or outside your enrollments.</p>
+        <button className="btn" onClick={() => navigate('/courses')}>
+          Back to courses
+        </button>
+      </div>
+    )
+  if (found)
+    return (
+      <CoursePage
+        key={found.id}
+        after={(value) => {
+          showArchive(value)
+          setOptions({ ...options, term: '', query: '' })
+          try {
+            sessionStorage.setItem(menuKey, JSON.stringify({ ...options, term: '', query: '' }))
+          } catch {
+            /* optional */
+          }
+        }}
+        course={found}
+        learner={learner ? student : undefined}
+      />
+    )
+  const pinned = (c: Course) =>
+    learner && data.preferences[student?.id + ':favorite:' + c.id] === 'yes'
   const results = courses
-    .filter((c) => includesCourse(scope, c.id) && match(query, c.name, c.code, c.instructor, c.room))
-    .sort((a, b) => Number(pinned(b)) - Number(pinned(a)))
-    .map((c) => ({ course: c, ...courseSummary(data, c, scope, learner ? student : undefined) }))
+    .filter(
+      (c) =>
+        (archived || includesCourse(scope, c.id)) &&
+        (!term || termLabel(c) === term) &&
+        courseMatches(c, query),
+    )
+    .map((c) =>
+      courseSummary(
+        archived ? catalog : data,
+        c,
+        archived ? unrestricted : scope,
+        learner ? student : undefined,
+      ),
+    )
+    .sort(
+      (a, b) => Number(pinned(b.course)) - Number(pinned(a.course)) || compareCourses(a, b, order),
+    )
     .filter(
       (s) =>
         status === 'all' ||
@@ -160,26 +246,129 @@ export function Courses() {
               : 'Review enrollment and assessment results by section.'}
           </p>
         </div>
-        <div className="actions">
-          <Find text="Search courses or instructors" value={query} onChange={setQuery} />
-          <CourseFilter />
-          {learner && (
-            <select
-              aria-label="Course status"
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
+        {teach && (
+          <div className="actions courseLaunch">
+            <button
+              className="btn"
+              aria-pressed={archived}
+              onClick={() => {
+                showArchive(!archived)
+                setOptions({ ...options, term: '', query: '' })
+              }}
             >
-              <option value="all">Any status</option>
-              <option value="open">With open tasks</option>
-              <option value="finished">Caught up</option>
-              <option value="favorites">Favorites</option>
-            </select>
-          )}
-        </div>
+              {archived ? 'Active courses' : 'Archived courses'}
+            </button>
+            <CompareCourses
+              results={results}
+              group={
+                !archived && scope.match === 'all' && scope.ids.length > 1
+                  ? 'Enrolled in all of ' +
+                    data.courses
+                      .filter((c) => scope.ids.includes(c.id))
+                      .map((c) => c.code)
+                      .join(', ')
+                  : 'Full section rosters'
+              }
+              show={(id) => navigate('/courses?course=' + encodeURIComponent(id))}
+            />
+            {!archived && (
+              <button className="btn primary" onClick={() => setCreating(true)}>
+                <Plus size={18} />
+                Add course
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {creating && (
+        <CourseEditor
+          close={() => setCreating(false)}
+          created={() => {
+            showArchive(false)
+            try {
+              sessionStorage.removeItem(menuKey)
+            } catch {
+              /* optional */
+            }
+          }}
+        />
+      )}
+      {archived && (
+        <p className="archivedNotice">
+          Archived courses · Review a section or restore it to resume grading and risk checks.
+          Active course filters do not apply here.
+        </p>
+      )}
+      <div className="courseTools">
+        <Find text="Search courses or instructors" value={query} onChange={setQuery} />
+        {!archived && <CourseFilter />}
+        <select
+          aria-label="Filter by semester"
+          value={term}
+          onChange={(e) => setOptions({ ...options, term: e.target.value })}
+        >
+          <option value="">All semesters</option>
+          {terms.map((t) => (
+            <option key={t}>{t}</option>
+          ))}
+        </select>
+        {learner && (
+          <select
+            aria-label="Course status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+          >
+            <option value="all">Any status</option>
+            <option value="open">With open tasks</option>
+            <option value="finished">Caught up</option>
+            <option value="favorites">Favorites</option>
+          </select>
+        )}
+        <select
+          aria-label="Sort courses"
+          value={order}
+          onChange={(e) => setOptions({ ...options, order: e.target.value as CourseOrder })}
+        >
+          {Object.entries(courseOrders)
+            .filter(([k]) => !learner || !['largest', 'smallest'].includes(k))
+            .map(([k, v]) => (
+              <option value={k} key={k}>
+                {v}
+              </option>
+            ))}
+        </select>
+      </div>
+      <div className="acSpread courseSummaryLine">
+        <span role="status">
+          {count(results.length, 'section')}{' '}
+          {results.length < courses.length ? 'of ' + courses.length : ''}
+        </span>
+        {(query ||
+          term ||
+          (!archived && scope.ids.length > 0) ||
+          order !== 'default' ||
+          status !== 'all') && (
+          <button
+            className="acLink"
+            onClick={() => {
+              if (!archived) setCourseId('all')
+              setOptions({ query: '', term: '', order: 'default' })
+              setStatus('all')
+            }}
+          >
+            Reset filters
+          </button>
+        )}
       </div>
       {results.length === 0 && (
         <div className="panel acEmpty">
-          {courses.length ? 'No courses match your filters.' : 'No course enrollments yet.'}
+          {courses.length
+            ? 'No courses match your filters.'
+            : archived
+              ? 'No archived courses.'
+              : teach
+                ? 'Add a course or restore an archived section to get started.'
+                : 'No course enrollments yet.'}
         </div>
       )}
       <div className="acGrid">
@@ -196,6 +385,7 @@ export function Courses() {
               </span>
               <span className="acSmall">
                 {pinned(c) && <Star size={15} fill="currentColor" />} Section {c.section}
+                {c.semester ? ' · ' + termLabel(c) : ''}
               </span>
             </span>
             <strong className="acName">{c.name}</strong>
@@ -236,8 +426,26 @@ export function Courses() {
   )
 }
 
-function CoursePage({ course, learner }: { course: Course; learner?: Student }) {
-  const { data, navigate, save, busy, view, scope, setCourseId } = useWorkspace()
+function CoursePage({
+  course,
+  learner,
+  after,
+}: {
+  course: Course
+  learner?: Student
+  after: (archived: boolean) => void
+}) {
+  const {
+    data: activeData,
+    catalog,
+    navigate,
+    save,
+    busy,
+    view,
+    scope,
+    setCourseId,
+  } = useWorkspace()
+  const data = course.archived ? catalog : activeData
   // A direct link may point outside the remembered list selection.
   const detailScope = includesCourse(scope, course.id) ? scope : unrestricted
   const intersection =
@@ -247,7 +455,8 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
           .map((c) => c.code)
           .join(', ')
       : ''
-  const { tasks, grades, roster, done, active, avg } = courseSummary(data, course, detailScope, learner)
+  const summary = courseSummary(data, course, detailScope, learner)
+  const { tasks, grades, roster, done, active, avg } = summary
   const key = learner?.id + ':favorite:' + course.id,
     pinned = data.preferences[key] === 'yes'
   const toggleDone = (id: string) => {
@@ -255,7 +464,9 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
     void save(
       (draft) => {
         const current = draft.completed[learner.id] ?? []
-        draft.completed[learner.id] = done.has(id) ? current.filter((x) => x !== id) : [...current, id]
+        draft.completed[learner.id] = done.has(id)
+          ? current.filter((x) => x !== id)
+          : [...current, id]
       },
       done.has(id) ? 'Task reopened' : 'Task completed',
     )
@@ -264,9 +475,13 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
     if (detailScope.ids.length <= 1) setCourseId(course.id)
     // Preserve the target even if Back restores the link with a different shared filter.
     if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
-      navigate(path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id))
+      navigate(
+        path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id),
+      )
     } else navigate(path)
   }
+  const canGrade = view === 'instructor' && !course.archived
+  const inspect = (taskId: string) => open('/gradebook?task=' + encodeURIComponent(taskId))
   const history = tasks
     .map((t) => ({ task: t, scores: grades.filter((g) => g.taskId === t.id).map((g) => g.pct) }))
     .filter((t) => t.scores.length)
@@ -288,7 +503,8 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
             {course.code} · {course.name}
           </h1>
           <p>
-            {course.instructor} · Section {course.section} · {course.room}
+            {course.instructor} · Section {course.section}
+            {course.semester ? ' · ' + termLabel(course) : ''} · {course.room}
           </p>
         </div>
         <div className="actions">
@@ -311,14 +527,28 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
               {pinned ? 'Favorited' : 'Favorite'}
             </button>
           ) : null}
-          <button
-            className="btn primary"
-            onClick={() => open(view === 'instructor' ? '/gradebook' : '/risk')}
-          >
-            {view === 'instructor' ? 'Open gradebook' : 'View risk signals'}
-          </button>
+          {canGrade && (
+            <button className="btn" onClick={() => open('/risk')}>
+              <Activity size={16} />
+              View risk signals
+            </button>
+          )}
+          {!course.archived && (
+            <button
+              className="btn primary"
+              onClick={() => open(view === 'instructor' ? '/gradebook' : '/risk')}
+            >
+              {view === 'instructor' ? 'Open gradebook' : 'View risk signals'}
+            </button>
+          )}
         </div>
       </div>
+      {view === 'instructor' && <CourseActions course={course} after={after} />}
+      {course.archived && (
+        <p className="archivedNotice">
+          Archived section · Restore this course to resume grading, enrollment and risk checks.
+        </p>
+      )}
       <section className="panel acBox">
         <div className="acMetrics">
           <span>
@@ -341,24 +571,57 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
           <div className="acResultHistory" role="group" aria-label="Recent graded assessments">
             {history.map(({ task, scores }) => {
               const value = averageGrade(scores)
-              const label = task.title + ' · ' + dateLabel(task.due) + ' · ' + value
-              return (
-                <div key={task.id} aria-label={label} title={label}>
+              const label = task.title + ' · ' + taskDescription(task, data.tasks) + ' · ' + value
+              const bar = (
+                <>
                   <strong>{value}</strong>
-                  <div className="acTrack">
+                  <span className="acTrack">
                     <i style={{ width: value }} />
-                  </div>
+                  </span>
                   <span>{format(task.due, 'MMM d')}</span>
+                </>
+              )
+              return canGrade ? (
+                <button
+                  className="crHistory"
+                  key={task.id}
+                  aria-label={'Review grades for ' + label}
+                  title={label}
+                  onClick={() => inspect(task.id)}
+                >
+                  {bar}
+                </button>
+              ) : (
+                <div key={task.id} aria-label={label} title={label}>
+                  {bar}
                 </div>
               )
             })}
           </div>
         )}
+        {view === 'instructor' && (
+          <Performance
+            summary={summary}
+            group={intersection ? 'Enrolled in all of ' + intersection : 'Full section roster'}
+            highRisk={() => open('/risk?level=High')}
+          />
+        )}
       </section>
       <div className="acGrid acDetail">
         {sections.map(({ title, items }) => (
           <section key={title} className="panel acBox">
-            <h2>{title}</h2>
+            <div className="acSpread">
+              <h2>{title}</h2>
+              {canGrade && (
+                <button className="acLink" onClick={() => open('/gradebook?new=1')}>
+                  <Plus size={16} />
+                  Add task
+                </button>
+              )}
+            </div>
+            {canGrade && !!items.length && (
+              <p className="acNote">Select an assessment to open its grades.</p>
+            )}
             {!items.length && (
               <p className="acEmpty">
                 {title === 'Open tasks' ? 'You’re all caught up.' : 'No results yet.'}
@@ -380,11 +643,35 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
                     />
                   )}
                   <div className="acGrow">
-                    <strong>{t.title}</strong>
+                    {canGrade ? (
+                      <button
+                        className="acLink crAssessment"
+                        aria-label={
+                          'Open grades for ' + t.title + ' · ' + taskDescription(t, data.tasks)
+                        }
+                        onClick={() => inspect(t.id)}
+                      >
+                        {t.title}
+                      </button>
+                    ) : (
+                      <strong>{t.title}</strong>
+                    )}
                     <span className="acSmall">
-                      {t.kind} · {dateLabel(t.due)}
+                      {t.kind} · {canGrade ? taskDescription(t, data.tasks) : dateLabel(t.due)}
                       {learner && overdue ? ' · Overdue' : ''}
                     </span>
+                    {canGrade && (
+                      <button
+                        className="acLink crTaskRisk"
+                        aria-label={
+                          'Risk signals for ' + t.title + ' · ' + taskDescription(t, data.tasks)
+                        }
+                        onClick={() => open('/risk?task=' + encodeURIComponent(t.id))}
+                      >
+                        <Activity size={14} />
+                        Risk signals
+                      </button>
+                    )}
                   </div>
                   {learner ? (
                     !closed ? (
@@ -419,10 +706,17 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
         ))}
         {!learner && (
           <section className="panel acBox">
-            <h2>Section roster</h2>
+            <div className="acSpread">
+              <h2>Section roster</h2>
+              {view === 'instructor' && !course.archived && (
+                <SectionRoster course={course} filtered={!!intersection} />
+              )}
+            </div>
             {!roster.length && (
               <p className="acEmpty">
-                {intersection ? 'No students match all selected courses.' : 'No students enrolled yet.'}
+                {intersection
+                  ? 'No students match all selected courses.'
+                  : 'No students enrolled yet.'}
               </p>
             )}
             {roster.map((s) => {
@@ -430,18 +724,22 @@ function CoursePage({ course, learner }: { course: Course; learner?: Student }) 
               return (
                 <div className="acLine" key={s.id}>
                   <div className="acGrow">
-                    <button
-                      className="acLink"
-                      onClick={() =>
-                        open(
-                          (view === 'instructor' ? '/students' : '/risk') +
-                            '?student=' +
-                            encodeURIComponent(s.id),
-                        )
-                      }
-                    >
-                      {studentLabel(s, data.students)}
-                    </button>
+                    {course.archived ? (
+                      <strong>{studentLabel(s, data.students)}</strong>
+                    ) : (
+                      <button
+                        className="acLink"
+                        onClick={() =>
+                          open(
+                            (view === 'instructor' ? '/students' : '/risk') +
+                              '?student=' +
+                              encodeURIComponent(s.id),
+                          )
+                        }
+                      >
+                        {studentLabel(s, data.students)}
+                      </button>
+                    )}
                     <span className="acSmall">
                       {s.year} · {count(marks.length, 'grade')}
                     </span>
@@ -499,7 +797,11 @@ export function Workload() {
         </div>
         <div className="actions">
           <CourseFilter label="Study time by course" />
-          <button className="btn primary" onClick={() => navigate('/planner?new=1')}>
+          <button
+            className="btn primary"
+            disabled={!courses.length}
+            onClick={() => navigate('/planner?new=1')}
+          >
             <Plus size={17} />
             Add study block
           </button>
@@ -620,7 +922,8 @@ export function Workload() {
 export function Cohorts() {
   const { data, student, scope, busy, save } = useWorkspace()
   const [q, setQ] = useState('')
-  if (!student) return <div className="panel acEmpty">Select a student to see their study groups.</div>
+  if (!student)
+    return <div className="panel acEmpty">Select a student to see their study groups.</div>
   const visible = data.courses.filter(
     (c) => student.courseIds.includes(c.id) && includesCourse(scope, c.id),
   )
@@ -635,7 +938,8 @@ export function Cohorts() {
       ...visible.filter((c) => s.courseIds.includes(c.id)).flatMap((c) => [c.code, c.name]),
     ),
   )
-  const membership = (sid: string, cid: string) => data.preferences[sid + ':circle:' + cid] === 'yes'
+  const membership = (sid: string, cid: string) =>
+    data.preferences[sid + ':circle:' + cid] === 'yes'
   return (
     <div className="acPages">
       <div className="pageHead">
@@ -654,7 +958,9 @@ export function Cohorts() {
           {!groups.length && <p className="acEmpty">No matching groups.</p>}
           {groups.map((c) => {
             const joined = membership(student.id, c.id)
-            const members = peers.filter((s) => s.courseIds.includes(c.id) && membership(s.id, c.id))
+            const members = peers.filter(
+              (s) => s.courseIds.includes(c.id) && membership(s.id, c.id),
+            )
             return (
               <div key={c.id} className="acLine">
                 <span className={'acCode acTone-' + c.color}>
@@ -711,7 +1017,9 @@ export function Cohorts() {
               </div>
               {visible.some(
                 (c) =>
-                  s.courseIds.includes(c.id) && membership(s.id, c.id) && membership(student.id, c.id),
+                  s.courseIds.includes(c.id) &&
+                  membership(s.id, c.id) &&
+                  membership(student.id, c.id),
               ) && <span className="acSmall">In your circle</span>}
             </div>
           ))}
@@ -758,10 +1066,14 @@ export function TeachingSchedule() {
       <section className={'panel acTimetable' + (agenda ? ' acAgenda' : '')}>
         {[0, 1, 2, 3, 4].map((day) => {
           const d = addDays(start, day)
-          const list = events.filter((e) => e.day === day).sort((a, b) => a.start.localeCompare(b.start))
+          const list = events
+            .filter((e) => e.day === day)
+            .sort((a, b) => a.start.localeCompare(b.start))
           return (
             <div className="acDay" key={day}>
-              <h2 className={isSameDay(d, new Date()) ? 'acToday' : ''}>{format(d, 'EEE, MMM d')}</h2>
+              <h2 className={isSameDay(d, new Date()) ? 'acToday' : ''}>
+                {format(d, 'EEE, MMM d')}
+              </h2>
               {!list.length && <div className="acSmall">No sessions</div>}
               {list.map((e) => {
                 const c = data.courses.find((c) => c.id === e.courseId)!

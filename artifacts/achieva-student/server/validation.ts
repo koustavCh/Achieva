@@ -1,3 +1,5 @@
+import { weightsValid } from '../src/academic/course-report'
+import { identityProblem } from '../src/academic/course-identity'
 import { validEmail } from '../src/academic/student-email'
 import { isAssigned, kinds, type Data } from '../src/academic/types'
 
@@ -88,11 +90,29 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
     check(
       text(c.code) &&
         text(c.name) &&
+        (c.weights === undefined || weightsValid(c.weights)) &&
+        (c.archived === undefined || typeof c.archived === 'boolean') &&
         [c.instructor, c.room, c.section, c.color].every(
           (v) => typeof v === 'string' && v.length <= 160,
         ),
       'Invalid course.',
     )
+  }
+  const previousCourses = new Map(previous?.courses.map((c) => [c.id, c]))
+  for (const c of courses) {
+    const old = previousCourses.get(c.id)
+    if (!old || JSON.stringify(c) !== JSON.stringify(old)) {
+      const problem = identityProblem(c, courses)
+      check(!problem, problem)
+      check(
+        text(c.code, 24) &&
+          text(c.section, 24) &&
+          text(c.instructor) &&
+          text(c.room) &&
+          text(c.color, 24),
+        'Enter a course code, section, instructor and location.',
+      )
+    }
   }
   const oldStudents = new Map(previous?.students.map((s) => [s.id, s]))
   const emails = new Set<string>()
@@ -205,4 +225,49 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
   }
   for (const r of reminders)
     check(date(r.at) && typeof r.read === 'boolean', 'Invalid reminder time or status.')
+
+  // Archiving freezes the section's academic records. Only deleting an entire
+  // student may remove their archived enrollments and marks without a restore.
+  const archived = new Set(courses.filter((c) => c.archived).map((c) => c.id))
+  if (previous && archived.size) {
+    const restore = 'Restore the archived section before changing its roster, tasks or grades.'
+    for (const s of students) {
+      const old = oldStudents.get(s.id)
+      for (const cid of new Set([...(old?.courseIds ?? []), ...s.courseIds])) {
+        if (!archived.has(cid)) continue
+        check(
+          !!old?.courseIds.includes(cid) === s.courseIds.includes(cid) &&
+            old?.enrolledAt?.[cid] === s.enrolledAt?.[cid],
+          restore,
+        )
+      }
+    }
+    const frozen = new Set<string>()
+    for (const task of previous.tasks) {
+      if (!archived.has(task.courseId)) continue
+      const current = taskById.get(task.id)
+      check(
+        current &&
+          current.courseId === task.courseId &&
+          current.title === task.title &&
+          current.kind === task.kind &&
+          current.maxPoints === task.maxPoints &&
+          current.due === task.due,
+        restore,
+      )
+      frozen.add(task.id)
+    }
+    for (const task of tasks) check(!archived.has(task.courseId) || frozen.has(task.id), restore)
+    const marks = new Map<string, number>()
+    for (const g of previous.grades)
+      if (frozen.has(g.taskId) && studentById.has(g.studentId))
+        marks.set(JSON.stringify([g.studentId, g.taskId]), g.points)
+    for (const g of grades) {
+      if (!frozen.has(g.taskId)) continue
+      const pair = JSON.stringify([g.studentId, g.taskId])
+      check(marks.get(pair) === g.points, restore)
+      marks.delete(pair)
+    }
+    check(marks.size === 0, restore)
+  }
 }

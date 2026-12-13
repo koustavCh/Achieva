@@ -141,7 +141,11 @@ function estimate(studentId: string, task: Task, h: History, nearby: number): Ri
 /** Course grades use only earlier eligible deadlines. The workload window
  * includes other open assigned tasks across courses, never the target itself. */
 export function calculateRisks(data: Data, now = Date.now()): Risk[] {
+  // Archived sections retain grades, but their deadlines cannot create
+  // new signals or increase the workload estimate for active sections.
+  const archived = new Set((data.courses ?? []).filter((c) => c.archived).map((c) => c.id))
   const timeline = data.tasks
+    .filter((task) => !archived.has(task.courseId))
     .map((task) => ({ task, date: Date.parse(task.due) }))
     .sort((a, b) => a.date - b.date || (a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0))
   const gradeBook = new Map<string, Map<string, number>>()

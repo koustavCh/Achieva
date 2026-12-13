@@ -53,7 +53,8 @@ import './planner.css'
 
 const localDay = (date: Date) => localInput(date).slice(0, 10)
 const dayText = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-const timeText = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+const timeText = (date: Date) =>
+  date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 const shift = (date: Date, days: number) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12)
 const duration = (minutes: number) =>
@@ -144,7 +145,9 @@ function EditItem({ student, editor, close }: EditorProps) {
     reminder &&
     data.plans.find(
       (p) =>
-        p.studentId === student.id && p.courseId === reminder.courseId && linkedId(p.id) === reminder.id,
+        p.studentId === student.id &&
+        p.courseId === reminder.courseId &&
+        linkedId(p.id) === reminder.id,
     )
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
   const [course, setCourse] = useState(() => {
@@ -224,7 +227,8 @@ function EditItem({ student, editor, close }: EditorProps) {
             const time = new Date(+at - delta).toISOString()
             savePlan(d, updated, {
               at: time,
-              title: lead === 'keep' && related && related.title !== plan?.title ? related.title : name,
+              title:
+                lead === 'keep' && related && related.title !== plan?.title ? related.title : name,
               read: related?.at === time ? related.read : false,
             })
           }
@@ -377,8 +381,18 @@ function EditItem({ student, editor, close }: EditorProps) {
           <button type="button" className="btn" disabled={busy} onClick={() => close()}>
             Cancel
           </button>
-          <button type="submit" className={editor.remove ? 'btn danger' : 'btn primary'} disabled={busy}>
-            {busy ? 'Saving…' : editor.remove ? 'Delete ' + noun : planMode ? 'Save plan' : 'Save alert'}
+          <button
+            type="submit"
+            className={editor.remove ? 'btn danger' : 'btn primary'}
+            disabled={busy}
+          >
+            {busy
+              ? 'Saving…'
+              : editor.remove
+                ? 'Delete ' + noun
+                : planMode
+                  ? 'Save plan'
+                  : 'Save alert'}
           </button>
         </div>
       </form>
@@ -407,7 +421,8 @@ function useEditor(type: Editor['type'], student: Student) {
     // Consume the deep link once without discarding the selected day on save.
     window.history.replaceState(window.history.state, '', window.location.pathname)
     const task = data.tasks.find((t) => t.id === params.get('task') && isAssigned(student, t))
-    if (type === 'reminder' || student.courseIds.length) setEditor({ type, task })
+    if (type === 'reminder' || data.courses.some((c) => student.courseIds.includes(c.id)))
+      setEditor({ type, task })
   }, [query, student.id, type])
   function dismiss() {
     setEditor(null)
@@ -463,20 +478,26 @@ function PlanPage({ student }: { student: Student }) {
   const end = days[6]
   const sessions = plans.filter(
     (p) =>
-      localDay(new Date(p.start)) >= localDay(weekStart) && localDay(new Date(p.start)) <= localDay(end),
+      localDay(new Date(p.start)) >= localDay(weekStart) &&
+      localDay(new Date(p.start)) <= localDay(end),
   )
   const total = sessions.reduce((n, p) => n + p.minutes, 0)
   const studied = sessions.filter((p) => p.done).reduce((n, p) => n + p.minutes, 0)
   const overdue = tasks.filter((t) => Date.parse(t.due) < now && !marked.includes(t.id)).length
   function completePlan(p: Plan) {
-    void save((d) => setPlanDone(d, p.id, !p.done), p.done ? 'Plan reopened' : 'Study plan completed')
+    void save(
+      (d) => setPlanDone(d, p.id, !p.done),
+      p.done ? 'Plan reopened' : 'Study plan completed',
+    )
   }
   function completeTask(t: Task) {
     const done = marked.includes(t.id)
     void save(
       (d) => {
         const previous = d.completed[sid] ?? []
-        d.completed[sid] = done ? previous.filter((k) => k !== t.id) : [...new Set([...previous, t.id])]
+        d.completed[sid] = done
+          ? previous.filter((k) => k !== t.id)
+          : [...new Set([...previous, t.id])]
       },
       done ? 'Task reopened' : 'Task completed',
     )
@@ -555,7 +576,10 @@ function PlanPage({ student }: { student: Student }) {
         </div>
       </div>
       {!courses.length ? (
-        <Empty title="No courses yet" detail="You can make study plans after enrolling in a course." />
+        <Empty
+          title="No courses yet"
+          detail="You can make study plans after enrolling in a course."
+        />
       ) : (
         <div className="study-layout">
           <div className="panel study-schedule">
@@ -756,7 +780,9 @@ function PlanPage({ student }: { student: Student }) {
             {!todo.length && (
               <Empty
                 title={tasksDone ? 'No completed tasks' : 'All caught up'}
-                detail={tasksDone ? 'Completed tasks will appear here.' : 'There are no open tasks.'}
+                detail={
+                  tasksDone ? 'Completed tasks will appear here.' : 'There are no open tasks.'
+                }
               />
             )}
           </aside>
@@ -856,7 +882,10 @@ function AlertPage({ student }: { student: Student }) {
                   ? 'Scheduled'
                   : 'Personal alert'
           return (
-            <div key={item.id} className={'study-row' + (!item.read && !item.later ? ' is-new' : '')}>
+            <div
+              key={item.id}
+              className={'study-row' + (!item.read && !item.later ? ' is-new' : '')}
+            >
               <div className={'study-stamp ' + item.type}>
                 {item.type === 'risk' ? (
                   <CircleAlert />
@@ -897,7 +926,9 @@ function AlertPage({ student }: { student: Student }) {
                   <button
                     className="study-text"
                     aria-label={'Make a plan for ' + actionName}
-                    onClick={() => navigate('/planner?new=1&task=' + encodeURIComponent(item.task!.id))}
+                    onClick={() =>
+                      navigate('/planner?new=1&task=' + encodeURIComponent(item.task!.id))
+                    }
                   >
                     <CalendarDays size={16} /> Make a plan
                   </button>

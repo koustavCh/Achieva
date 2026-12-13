@@ -27,6 +27,15 @@ In Instructor view, open the profile menu and choose **Workspace settings** to s
 
 The server reads existing single-row records as before. Above 512,000 bytes, a save moves the data and outbox into owner-specific pages. The page writes and version check share one database transaction. The browser sends changes to grade pairs and any modified collections. The server validates the merged records and keeps ownership of grade-entry predictions and email history. Loading and rendering still use the full workspace, so the limit is a memory guard for this private app. Deploy both migrations before running the updated Worker. Keep a page-aware reader when reverting code after a large workspace has been saved.
 
+## Manage courses and sections
+
+In **Courses**, search by course, instructor, section, room or term. Use **Add course** or **Add section** to start with an empty roster. Earlier courses show **Unassigned** until an instructor assigns a semester. Course code, section and semester together identify a section.
+
+- **Manage enrollment** always uses the full section roster. Check or uncheck students, then review the changes. Removing an enrollment permanently clears that student's records for the section. Archive the section to retain its history.
+- **Archive** hides a section from active grading, plans, alerts and risk calculations. Its students remain in the directory. **Restore** brings back its records and resumes eligible alerts. Permanent deletion is limited to empty sections.
+- Open an assessment for its Gradebook records. Use the risk link to inspect the corresponding signals. Counts of students with open high risk are distinct people, who may each have several signals.
+- **Compare courses** and the section breakdown use the selected population. CSV reports contain aggregate results and assessment references, without individual student records. Optional assessment weights must total 100%. Weighted analysis combines category means, redistributing weight proportionally among graded categories with positive weights. Stored scores, the standard average and the risk model stay unchanged.
+
 ## Compare courses and sort students
 
 Open **All courses** and check one or more sections. Changes appear immediately. **Done** closes the menu. With two or more courses checked, staff can choose **Any selected course** for everyone enrolled in at least one, or **All selected courses** to require every checked course. **All courses** restores the unrestricted view. Each role and each student has a separate selection in the current browser tab. Filters persist across page navigation and refreshes. A workspace search for someone or something outside the selection clears the filter to reveal that result.

@@ -45,7 +45,18 @@ export function gradeScope(data: Data, scope: CourseScope, link: GradeLink) {
     )
     .sort((a, b) => Date.parse(b.due) - Date.parse(a.due))
   const activeTasks = chosen.size ? tasks.filter((t) => chosen.has(t.id)) : tasks
+  // Archived enrollments stay on the student record for restoration. Only
+  // suggest an active section that can serve the selected student(s).
+  const taskCourse =
+    !unavailableCourse &&
+    data.courses.find(
+      (c) =>
+        includesCourse(scope, c.id) &&
+        (!focus || c.id === focus) &&
+        (!studentIds.length || students.some((s) => s.courseIds.includes(c.id))),
+    )
   return {
+    defaultTaskCourse: taskCourse ? taskCourse.id : undefined,
     unavailableCourse,
     roster,
     students,

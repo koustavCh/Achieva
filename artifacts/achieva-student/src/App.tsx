@@ -1,3 +1,4 @@
+import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
 import {
   workspaceRoute,
@@ -564,6 +565,7 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const [clock, tick] = useState(Date.now)
+  const activeData = useMemo(() => state && activeWorkspace(state.data), [state?.data])
   const risks = useMemo(
     () => (state ? calculateRisks(state.data, clock) : []),
     [state?.data, clock],
@@ -609,10 +611,10 @@ export default function App() {
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
   const available = useMemo(
     () =>
-      state?.data.courses
+      activeData?.courses
         .filter((c) => view !== 'student' || student?.courseIds.includes(c.id))
         .map((c) => c.id) ?? [],
-    [state, view, student],
+    [activeData, view, student],
   )
   const scope = useMemo(
     () => normalizeScope(filters[scopeKey], available, view === 'student'),
@@ -781,6 +783,8 @@ export default function App() {
     )
   const value: Workspace = {
     ...state,
+    catalog: state.data,
+    data: activeData!,
     view,
     student,
     scope,

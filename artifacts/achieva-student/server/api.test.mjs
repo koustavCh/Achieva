@@ -1009,3 +1009,83 @@ test('storage warning threshold and hard limit apply to actual UTF-8 bytes and p
   assert.deepEqual(await call(), state)
   assert.equal(provider.length, 0)
 })
+
+test('archiving retains academic history, retires previews and removes cross-course load until restored', async (t) => {
+  const { call, put, provider } = harness(t)
+  const { workspaceUpdate } = await import('../src/academic/workspace-update.ts')
+  const data = fixture()
+  data.courses.push({ ...data.courses[0], code: 'M', id: 'm' })
+  data.students[0].courseIds.push('m')
+  data.tasks.push({ ...data.tasks[1], id: 'other', courseId: 'm' })
+  let state = await put({ ...(await call()), data })
+  const before = calculateRisks(state.data)
+  assert.equal(before.find((r) => r.taskId === 'other').factors.load, 1)
+  assert.ok(state.mail.some((m) => m.taskId === 'new'))
+  const edit = async (change, status = 200) => {
+    const draft = structuredClone(state.data)
+    change(draft)
+    return call(
+      'PUT',
+      { version: state.version, changes: workspaceUpdate(state.data, draft) },
+      'a',
+      status,
+    )
+  }
+  await edit((d) => (d.courses[0].archived = 'no'), 422)
+  const original = structuredClone(state.data)
+  state = await edit((d) => (d.courses[0].archived = true))
+  const risks = calculateRisks(state.data)
+  assert.deepEqual(
+    risks.map((r) => r.taskId),
+    ['other'],
+  )
+  assert.equal(risks[0].factors.load, 0)
+  assert.equal(state.mail.length, 0)
+  assert.ok(previewsMatch(state.data, risks, state.mail))
+  assert.deepEqual(state.data.grades, original.grades)
+  assert.deepEqual(state, await call())
+  for (const change of [
+    (d) => d.students.push({ ...d.students[0], id: 'new', email: 'other@example.org' }),
+    (d) => d.tasks.push({ ...d.tasks[0], id: 'extra' }),
+    (d) => (d.tasks[0].title = 'Edited'),
+    (d) => d.tasks.splice(1, 1),
+    (d) => d.grades.push({ studentId: 'learner', taskId: 'new', points: 0 }),
+    (d) => (d.grades[0].points = 0),
+    (d) => d.grades.pop(),
+    (d) => {
+      d.students[0].courseIds = ['m']
+      d.grades = []
+    },
+  ]) {
+    const rejected = await edit(change, 422)
+    assert.match(rejected.error, /Restore the archived section/)
+  }
+  assert.deepEqual(state, await call())
+  state = await edit((d) => delete d.courses[0].archived)
+  assert.deepEqual(state.data, original)
+  assert.deepEqual(calculateRisks(state.data), before)
+  assert.ok(state.mail.some((m) => m.taskId === 'new'))
+  assert.equal(provider.length, 0)
+})
+
+test('versioned course deletes protect nonempty sections, including archived history, but allow global student deletion', async (t) => {
+  const { call, put } = harness(t)
+  let state = await put({ ...(await call()), data: fixture() })
+  const edit = (fields, grades = [], status = 200) =>
+    call('PUT', { version: state.version, changes: { fields, grades } }, 'a', status)
+  const archived = { ...state.data.courses[0], archived: true }
+  const empty = { ...archived, id: 'empty', code: 'E' }
+  state = await edit({ courses: [archived, empty] })
+  state = await edit({ courses: [archived] })
+  assert.deepEqual(state.data.courses, [archived])
+  const clear = [['learner', 'past', null]]
+  const rejected = await edit({ courses: [], students: [], tasks: [] }, clear, 422)
+  assert.match(rejected.error, /Only empty sections/)
+  assert.deepEqual(state, await call())
+  state = await edit({ students: [] }, clear)
+  assert.equal(state.data.students.length, 0)
+  assert.equal(state.data.grades.length, 0)
+  assert.equal(state.data.tasks.length, 2)
+  await edit({ courses: [], tasks: [] }, [], 422)
+  assert.deepEqual(state, await call())
+})

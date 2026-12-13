@@ -55,6 +55,7 @@ import {
   deadlines,
 } from './grade-filters'
 import { sortGrades, parseGradeOrder } from './grade-sort'
+import { termLabel } from './course-identity'
 import { GradeSort } from './GradeSort'
 import './instructor.css'
 
@@ -319,7 +320,7 @@ function Confirm({ info, close }: { info: Confirmation; close: () => void }) {
   )
 }
 function StudentEditor({ original, close }: { original?: Student; close: () => void }) {
-  const { data, courseId, save, busy, emailConfigured } = useWorkspace()
+  const { data, catalog, courseId, save, busy, emailConfigured } = useWorkspace()
   const [record, setRecord] = useState<Student>(
     () =>
       original ?? {
@@ -433,6 +434,11 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
             ))}
           </select>
         </label>
+        {record.courseIds.some((id) => catalog.courses.find((c) => c.id === id)?.archived) && (
+          <p className="insHelp">
+            Archived enrollments are preserved. Restore the section in Courses to edit them.
+          </p>
+        )}
         <fieldset className="insCourses">
           <legend>Enrolled courses</legend>
           {data.courses.map((c) => (
@@ -547,13 +553,18 @@ function StudentSummary({
   edit: () => void
   gradebook: () => void
 }) {
-  const { data, risks, switchView } = useWorkspace()
+  const { data, risks, switchView, catalog } = useWorkspace()
   return (
     <Modal title="Student overview" onClose={close}>
       <div className="insForm">
         <Identity student={s} />
         <p className="insHelp">
-          {s.year} · {labelCount(s.courseIds.length, 'course')} · Risk email{' '}
+          {s.year} ·{' '}
+          {labelCount(
+            data.courses.filter((c) => s.courseIds.includes(c.id)).length,
+            'active course',
+          )}{' '}
+          · Risk email{' '}
           {!validEmail(s.email)
             ? 'off · Correct the email address'
             : s.emailOptIn && !s.demo
@@ -600,6 +611,11 @@ function StudentSummary({
               )
             })}
         </div>
+        {catalog.courses.some((c) => c.archived && s.courseIds.includes(c.id)) && (
+          <p className="insHelp">
+            Archived enrollments are available under Courses → Archived courses.
+          </p>
+        )}
         <div className="insRow">
           <button className="btn" onClick={edit}>
             <Pencil size={15} />
@@ -630,7 +646,7 @@ function gradeInfo(data: Data) {
 }
 
 export function Students() {
-  const { data, scope, risks, save, navigate, view, setCourseId } = useWorkspace()
+  const { data, catalog, scope, risks, save, navigate, view, setCourseId } = useWorkspace()
   const canEdit = view === 'instructor'
   const [search, setSearch] = useState<string>(() =>
     typeof history.state?.studentSearch === 'string' ? history.state.studentSearch : '',
@@ -645,7 +661,7 @@ export function Students() {
   const linked = readStudentLink(query(), data.students)
   const blocked = linked === null || (!!linked && !matchesStudent(scope, linked))
   useDeepLink(blocked, (params) => {
-    if (params.has('new') && canEdit) setEdit('new')
+    if (params.has('new') && canEdit && data.courses.length) setEdit('new')
     else if (linked) setSummary(linked)
   })
   const selectedCourses = data.courses.filter((c) => scope.ids.includes(c.id))
@@ -668,7 +684,7 @@ export function Students() {
   function remove(ids: string[]) {
     const selectedIds = new Set(ids)
     const targets = data.students.filter((s) => selectedIds.has(s.id))
-    const n = data.grades.filter((g) => selectedIds.has(g.studentId)).length
+    const n = catalog.grades.filter((g) => selectedIds.has(g.studentId)).length
     setConfirm({
       title: ids.length === 1 ? 'Delete student?' : 'Delete selected students?',
       label: 'Delete ' + (ids.length === 1 ? 'student' : labelCount(ids.length, 'student')),
@@ -683,8 +699,9 @@ export function Students() {
             ))}
           </ul>
           <p>
-            This removes the selected students from the entire roster, including all course
-            enrollments, {labelCount(n, 'grade')}, study plans and alerts. This cannot be undone.
+            This removes the selected students from the entire roster, including active and archived
+            course enrollments, {labelCount(n, 'grade')}, study plans and alerts. This cannot be
+            undone.
           </p>
         </>
       ),
@@ -740,12 +757,24 @@ export function Students() {
           <p>View enrollment and assessment results across your courses.</p>
         </div>
         {canEdit && (
-          <button className="btn primary" onClick={() => setEdit('new')}>
+          <button
+            className="btn primary"
+            disabled={!data.courses.length}
+            onClick={() => setEdit('new')}
+          >
             <UserPlus size={17} />
             Add student
           </button>
         )}
       </div>
+      {!data.courses.length && (
+        <p className="insWarning">
+          Add or restore a course before creating new records.{' '}
+          <button className="insLink" onClick={() => navigate('/courses')}>
+            Open Courses
+          </button>
+        </p>
+      )}
       <section className="panel insPanel">
         <div className="insBar insRosterBar">
           <Finder label="Search name or email" value={search} change={setSearch} />
@@ -815,11 +844,23 @@ export function Students() {
                     <td>{s.year}</td>
                     <td>
                       <div className="insTags">
-                        {s.courseIds.map((cid) => (
-                          <span className="insTag" key={cid}>
-                            {data.courses.find((c) => c.id === cid)?.code}
-                          </span>
-                        ))}
+                        {s.courseIds.map((cid) => {
+                          const active = data.courses.find((c) => c.id === cid)
+                          const stored = !active && catalog.courses.find((c) => c.id === cid)
+                          return (
+                            <span className="insTag" key={cid}>
+                              {active?.code ??
+                                (stored
+                                  ? stored.code +
+                                    ' · Section ' +
+                                    stored.section +
+                                    ' · ' +
+                                    termLabel(stored) +
+                                    ' (archived)'
+                                  : 'Course unavailable')}
+                            </span>
+                          )
+                        })}
                       </div>
                     </td>
                     {compare &&
@@ -1369,6 +1410,7 @@ export function Gradebook() {
 
   const {
     unavailableCourse,
+    defaultTaskCourse,
     roster,
     students,
     tasks,
@@ -1404,6 +1446,7 @@ export function Gradebook() {
     [tasks, data.courses, data.tasks],
   )
   const entry = useMemo(() => eligibleGradeChoices(students, activeTasks), [students, activeTasks])
+  const canCreateTask = !unavailable && !!defaultTaskCourse
   const canGrade = !unavailable && entry.students.length > 0 && entry.tasks.length > 0
   const defaultTarget = (): GradeTarget => ({
     studentId: studentFilter?.id ?? '',
@@ -1411,7 +1454,7 @@ export function Gradebook() {
     lockStudent: !!studentFilter,
   })
   const [edit, setEdit] = useState<Task | 'new' | undefined>(() =>
-    !unavailable && query().has('new') ? 'new' : undefined,
+    canCreateTask && query().has('new') ? 'new' : undefined,
   )
   const [target, setTarget] = useState<GradeTarget | undefined>(() =>
     !edit && canGrade && query().has('grade') ? defaultTarget() : undefined,
@@ -1726,7 +1769,14 @@ export function Gradebook() {
           </p>
         </div>
         <div className="insRow">
-          <button className="btn" disabled={unavailable} onClick={() => setEdit('new')}>
+          <button
+            className="btn"
+            disabled={!canCreateTask}
+            title={
+              !canCreateTask ? 'Choose an active course for the selected students.' : undefined
+            }
+            onClick={() => setEdit('new')}
+          >
             <Plus size={17} />
             Add task
           </button>
@@ -1741,6 +1791,14 @@ export function Gradebook() {
           </button>
         </div>
       </div>
+      {!data.courses.length && (
+        <p className="insWarning">
+          Add or restore a course before creating new records.{' '}
+          <button className="insLink" onClick={() => navigate('/courses')}>
+            Open Courses
+          </button>
+        </p>
+      )}
       <section className="panel insPanel">
         <div className="insGradeBar">
           <div className="insTabs">
@@ -1922,7 +1980,11 @@ export function Gradebook() {
                     title="No matching students"
                     note="Adjust the course filter or enroll a student to begin grading."
                   >
-                    <button className="btn" onClick={() => navigate('/students?new=1')}>
+                    <button
+                      disabled={!data.courses.length}
+                      className="btn"
+                      onClick={() => navigate('/students?new=1')}
+                    >
                       Add student
                     </button>
                   </NoRows>
@@ -2044,12 +2106,7 @@ export function Gradebook() {
         <TaskEditor
           students={students}
           original={edit === 'new' ? undefined : edit}
-          defaultCourse={
-            taskFilter?.courseId ??
-            focus?.id ??
-            studentFilter?.courseIds.find((id) => includesCourse(scope, id)) ??
-            scope.ids[0]
-          }
+          defaultCourse={taskFilter?.courseId ?? focus?.id ?? defaultTaskCourse}
           close={(t) => {
             setEdit(undefined)
             if (

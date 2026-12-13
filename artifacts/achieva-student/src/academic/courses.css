@@ -471,3 +471,225 @@
   display: block;
   color: var(--muted);
 }
+
+.courseTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.courseTools .cfButton,
+.courseTools select {
+  flex: 1 1 10.3rem;
+  width: 100%;
+  max-width: 100%;
+}
+.courseTools .acFind {
+  flex: 2 1 17rem;
+}
+.courseSummaryLine {
+  margin: 14px 1px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.acCourse .acCode,
+.acCourse .acName {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.acCourse .acName {
+  margin-top: 0.5rem;
+}
+@media (max-width: 560px) {
+  .courseTools select,
+  .courseTools .cfButton {
+    flex-basis: calc(50% - 6px);
+    padding-left: 0.58rem;
+    font-size: 0.875rem;
+  }
+  .courseTools .acFind {
+    flex-basis: 100%;
+  }
+}
+.courseActions {
+  display: flex;
+  align-items: center;
+  gap: 10px 22px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+}
+.acPages .courseDanger {
+  color: #b33146;
+}
+.acPages .archivedNotice {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: #edf0fa;
+  border-radius: 10px;
+  color: #465273;
+}
+.acPages .courseLaunch {
+  flex-wrap: wrap;
+}
+.acPages .acCourse .acMetrics span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .courseLaunch {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .courseLaunch .btn {
+    flex: auto;
+  }
+}
+.crRoster {
+  display: grid;
+  gap: 0;
+  max-height: 38vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overscroll-behavior: contain;
+}
+.crRoster .insCheck {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  font-size: 0.92rem;
+  cursor: pointer;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.crRoster .insCheck:last-child {
+  border-bottom: 0;
+}
+.crRoster .insCheck:has(:checked) {
+  background: #f4f6ff;
+}
+.crRoster label span {
+  flex: 1;
+  min-width: 0;
+}
+.crRoster label small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.83rem;
+}
+.crRoster label strong {
+  color: var(--blue);
+  font-size: 0.85rem;
+}
+.crRoster > p {
+  padding: 1rem;
+}
+.acModal .insForm {
+  overflow-wrap: anywhere;
+}
+.acModal .acSpread .actions {
+  margin-top: 0;
+}
+.crHistory {
+  text-align: left;
+  min-width: 0;
+  border-radius: 5px;
+}
+.crHistory:hover {
+  background: #f5f8ff;
+  box-shadow: 0 0 0 6px #f5f8ff;
+  color: var(--blue);
+}
+.acPages .acLink.crAssessment {
+  font-size: 0.955rem;
+  font-weight: 650;
+}
+.acPages .acLink.crTaskRisk {
+  margin-top: 0.4rem;
+  font-size: 0.86rem;
+  font-weight: 550;
+  min-height: 24px;
+}
+.crReport {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 20px;
+  font-size: 0.91rem;
+}
+.crFacts {
+  display: flex;
+  gap: 10px 22px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.crBreakdown {
+  margin-top: 16px;
+}
+.crBar {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(8.5rem, auto) minmax(3rem, 1fr) 3.6rem auto;
+  gap: 12px;
+  padding: 7px 0;
+}
+.crBar .acTrack {
+  margin: 0;
+}
+.crBar small,
+.crTable small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.crScroll {
+  max-height: 52vh;
+  overflow: auto;
+}
+.crTable {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.885rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.crTable th,
+.crTable td {
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.crTable th {
+  background: #f5f7fb;
+  color: #53607a;
+  position: sticky;
+  top: 0;
+}
+.crTable :is(th, td):first-child {
+  text-align: left;
+  white-space: normal;
+  min-width: 144px;
+  max-width: 246px;
+}
+.crTable .insLink {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.crTable small {
+  display: block;
+  margin-top: 3px;
+}
+@media (max-width: 500px) {
+  .crBar {
+    grid-template-columns: 1fr auto;
+    gap: 4px;
+  }
+  .crBar .acTrack {
+    grid-row: 2;
+    grid-column: 1/-1;
+  }
+  .crBar small {
+    grid-column: 1/-1;
+  }
+  .crFacts {
+    gap: 12px 16px;
+  }
+}

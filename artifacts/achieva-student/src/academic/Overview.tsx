@@ -92,7 +92,7 @@ function useOverview() {
   }, [data, student, view, scope, risks])
 }
 function AddMenu() {
-  const { navigate, view, data, scope } = useWorkspace()
+  const { navigate, view, data, scope, student } = useWorkspace()
   const [visible, show] = useState(false)
   useEffect(() => {
     const outside = (e: Event) => {
@@ -111,7 +111,11 @@ function AddMenu() {
   if (view === 'advisor') return null
   if (view === 'student')
     return (
-      <button className="btn primary" onClick={() => navigate('/planner?new=1')}>
+      <button
+        className="btn primary"
+        disabled={!data.courses.some((c) => student?.courseIds.includes(c.id))}
+        onClick={() => navigate('/planner?new=1')}
+      >
         <Plus size={17} />
         Study plan
       </button>
@@ -126,7 +130,11 @@ function AddMenu() {
       </button>
       {visible && (
         <div className="drop">
-          <button onClick={() => navigate('/students?new=1')}>
+          <button onClick={() => navigate('/courses?new=1')}>
+            <BookOpen />
+            Course
+          </button>
+          <button disabled={!data.courses.length} onClick={() => navigate('/students?new=1')}>
             <Users />
             Student
           </button>
@@ -143,7 +151,7 @@ function AddMenu() {
               {gradeHint}
             </div>
           )}
-          <button onClick={() => navigate('/gradebook?new=1')}>
+          <button disabled={!data.courses.length} onClick={() => navigate('/gradebook?new=1')}>
             <ClipboardList />
             Task
           </button>
@@ -536,7 +544,11 @@ export function Overview() {
     teach = view === 'instructor'
   let enrollmentDetail =
     selected.length === 1 ? 'In this course' : 'Across ' + selected.length + ' courses'
-  if (scope.ids.length === 2)
+  if (!scope.ids.length) {
+    const active = new Set(selected.map((c) => c.id))
+    const enrolled = list.filter((s) => s.courseIds.some((id) => active.has(id))).length
+    if (enrolled < list.length) enrollmentDetail = enrolled + ' with active enrollment'
+  } else if (scope.ids.length === 2)
     enrollmentDetail = scope.match === 'all' ? 'In both courses' : 'In one or both courses'
   else if (scope.ids.length > 2)
     enrollmentDetail =
@@ -677,7 +689,11 @@ export function Overview() {
             ) : (
               <div className="blank">
                 No planned sessions.{' '}
-                <button className="textLink" onClick={() => navigate('/planner?new=1')}>
+                <button
+                  className="textLink"
+                  disabled={!selected.length}
+                  onClick={() => navigate('/planner?new=1')}
+                >
                   Add a study plan
                 </button>
               </div>

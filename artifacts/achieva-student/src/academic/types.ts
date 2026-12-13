@@ -20,6 +20,10 @@ export type Course = {
   room: string
   section: string
   color: string
+  archived?: boolean
+  weights?: Partial<Record<Kind, number>>
+  semester?: string
+  year?: number
 }
 export type Task = {
   id: string
@@ -110,6 +114,7 @@ export type State = {
 }
 export type View = 'instructor' | 'advisor' | 'student'
 export type Workspace = State & {
+  catalog: Data
   view: View
   student: Student | undefined
   scope: CourseScope
