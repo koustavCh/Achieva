@@ -1,4 +1,5 @@
 import { normalizedEmail } from '../src/academic/student-email'
+import { searchKey } from '../src/academic/student-identity'
 import { reminderDetail } from '../src/academic/task-details'
 import { renderReminder } from '../src/academic/mail-template'
 import {
@@ -18,12 +19,58 @@ import {
 } from '../src/academic/types'
 import { Problem, validEmail, object } from './validation'
 
-export type Provider = { RESEND_API_KEY?: string; ALERT_FROM?: string }
+export type Provider = {
+  RESEND_API_KEY?: string
+  ALERT_FROM?: string
+  ACHIEVA_TEST_TO?: string
+}
 
-export function configured(env: Provider) {
+// A rename also replaces unsent previews. Retain earlier titles once per task,
+// outside student records and message bodies. Never trust a client-supplied history.
+export function rememberMailTitles(before: Data, after: Data) {
+  const previous = new Map(before.tasks.map((task) => [task.id, task]))
+  const saved: Record<string, string[]> = {}
+  for (const task of after.tasks) {
+    const prior = previous.get(task.id)
+    if (!prior || prior.courseId !== task.courseId) continue
+    const titles = new Map<string, string>()
+    for (const name of [...(before.mailTaskTitles?.[task.id] ?? []), prior.title]) {
+      titles.set(searchKey(name), name)
+    }
+    titles.delete(searchKey(task.title))
+    if (titles.size) saved[task.id] = [...titles.values()]
+  }
+  if (Object.keys(saved).length) after.mailTaskTitles = saved
+  else delete after.mailTaskTitles
+}
+
+function senderAddress(env: Provider) {
   const from = env.ALERT_FROM?.trim() ?? ''
   const sender = from.match(/^[^<>\r\n]*<([^<>]+)>$/)?.[1] ?? from
-  return !!env.RESEND_API_KEY?.trim() && validEmail(sender)
+  return validEmail(sender) ? sender.toLowerCase() : ''
+}
+
+// The provider's test domain may only send to the Resend account owner.
+// Never let that configuration authorize student reminders.
+export function configured(env: Provider) {
+  const sender = senderAddress(env)
+  return !!env.RESEND_API_KEY?.trim() && !!sender && !sender.endsWith('@resend.dev')
+}
+
+export function testInbox(env: Provider, signedInEmail: string | null) {
+  const email = (env.ACHIEVA_TEST_TO ?? signedInEmail)?.trim()
+  return validEmail(email) ? email : undefined
+}
+
+export function deliverySetup(env: Provider, signedInEmail: string | null) {
+  const sender = senderAddress(env)
+  const inbox = testInbox(env, signedInEmail)
+  return {
+    keyPresent: !!env.RESEND_API_KEY?.trim(),
+    senderPresent: !!sender,
+    testOnly: sender.endsWith('@resend.dev'),
+    inbox: inbox && inbox[0] + '•••@' + inbox.split('@')[1],
+  }
 }
 
 type PendingMail = Mail & {
@@ -259,8 +306,71 @@ export function recoverInterrupted(mail: PendingMail[]) {
   }
 }
 
+// The owner check and student reminders use the same transport and receipt rules.
+// Never forward secrets on redirects or expose provider responses to the client.
+async function submitEmail(
+  env: Provider,
+  key: string,
+  message: Pick<Mail, 'to' | 'subject' | 'body'>,
+) {
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'achieva/' + key,
+      },
+      body: JSON.stringify({
+        from: env.ALERT_FROM!.trim(),
+        to: [message.to],
+        subject: message.subject,
+        text: message.body,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!response.ok)
+      return (
+        'The provider rejected the request (HTTP ' +
+        response.status +
+        '). Check your sending settings.'
+      )
+    const receipt: unknown = await response.json()
+    if (!object(receipt) || typeof receipt.id !== 'string' || !receipt.id.trim())
+      return 'No delivery receipt was returned. Check the provider log.'
+    return undefined
+  } catch {
+    return 'Delivery could not be confirmed. Check the provider log before retrying.'
+  }
+}
+
+// No student, workspace, or client-provided address is used. Repeated requests
+// from different tabs in the same ten-minute window share one provider key.
+export async function testDelivery(env: Provider, owner: string, email: string | null) {
+  const to = testInbox(env, email)
+  if (!env.RESEND_API_KEY?.trim() || !senderAddress(env) || !to)
+    throw new Problem('Check the sending key, sender and instructor inbox before testing.')
+  const window = Math.floor(Date.now() / 600_000)
+  const input = JSON.stringify([owner, to, env.ALERT_FROM, window])
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+  const key = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  )
+  const code = key.slice(0, 8).toUpperCase()
+  const error = await submitEmail(env, 'test/' + key, {
+    to,
+    subject: 'Achieva delivery test ' + code,
+    body:
+      'This message checks email delivery for your private Achieva workspace.\n\nConfirmation code ' +
+      code +
+      '\n\nNo student reminders were sent by this test.',
+  })
+  if (error) throw new Problem(error, 502)
+  return { accepted: true, code }
+}
+
 // A provider "sent" receipt means accepted for delivery, not confirmed inbox placement.
-// Never forward a secret on a redirect or expose the provider response to the client.
 export async function deliver(entry: PendingMail, env: Provider) {
   if (!configured(env) || entry.status !== 'queued') return
   // The database claim can cross the cutoff. Recheck immediately before sending.
@@ -285,34 +395,9 @@ export async function deliver(entry: PendingMail, env: Provider) {
     return
   }
   delete entry.failureReason
-  try {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
-        'Content-Type': 'application/json',
-        'Idempotency-Key': 'achieva/' + entry.id,
-      },
-      body: JSON.stringify({
-        from: env.ALERT_FROM!.trim(),
-        to: [entry.to],
-        subject: entry.subject,
-        text: entry.body,
-      }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(8_000),
-    })
-    if (response.ok && typeof ((await response.json()) as { id?: string }).id === 'string') {
-      entry.status = 'sent'
-      return
-    }
-    entry.error = response.ok
-      ? 'No delivery receipt was returned. Check the provider log.'
-      : 'The provider rejected the request (HTTP ' +
-        response.status +
-        '). Check your sending settings.'
-  } catch {
-    entry.error = 'Delivery could not be confirmed. Check the provider log before retrying.'
-  }
-  entry.status = 'failed'
+  const error = await submitEmail(env, entry.id, entry)
+  if (error) {
+    entry.status = 'failed'
+    entry.error = error
+  } else entry.status = 'sent'
 }

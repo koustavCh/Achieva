@@ -1,13 +1,11 @@
-import { dateLabel } from './types'
 import { useState } from 'react'
 import { GradePicker, GradePopover } from './GradePicker'
 import { SignalChoices } from './SignalChoices'
 import { CourseFilter } from './CourseFilter'
 import { SortLevels } from './SortLevels'
-import { signalTaskLabels } from './signal-task-labels'
 import { useWorkspace } from './workspace'
 import {
-  receiptCourse,
+  mailTaskOptions,
   mailFields,
   mailPresets,
   mailLabels,
@@ -28,31 +26,13 @@ export function MailPickers({
   update: (patch: Partial<MailFilters>) => void
 }) {
   const { data } = useWorkspace()
-  const taskLabel = signalTaskLabels(data.tasks, data.courses)
   const students = new Map<string, { id: string; name: string; detail: string }>()
-  const tasks = new Map<
-    string,
-    { id: string; name: string; detail: string; group: string; keywords?: string }
-  >()
-  for (const { m, who, task, course } of rows) {
+  for (const { m, who } of rows) {
     students.set(m.studentId, {
       id: m.studentId,
       name: who?.name ?? 'Former student',
       detail: who?.email ?? m.to,
     })
-    if (task && !tasks.has(task.id)) {
-      const label =
-        m.status === 'sent' && course
-          ? { course: receiptCourse(course), due: dateLabel(task.due) + (m.snapshot?.detail ?? '') }
-          : taskLabel(task)
-      tasks.set(task.id, {
-        id: task.id,
-        name: task.title,
-        group: task.kind,
-        keywords: course?.name,
-        detail: [label.course, task.kind, label.due].join(' · '),
-      })
-    }
   }
   const byName = (a: { name: string }, b: { name: string }) =>
     a.name.localeCompare(b.name, undefined, { numeric: true })
@@ -67,7 +47,7 @@ export function MailPickers({
       />
       <GradePicker
         kind="task"
-        options={[...tasks.values()].sort(byName)}
+        options={mailTaskOptions(rows, data.mailTaskTitles).sort(byName)}
         selected={filters.tasks}
         change={(tasks) => update({ tasks })}
       />

@@ -3,10 +3,13 @@ import type { Data, State } from '../src/academic/types'
 import { captureGradeRisk } from './grade-risk'
 import {
   configured,
+  deliverySetup,
+  testDelivery,
   deliver,
   reconcile,
   recoverInterrupted,
   readSelection,
+  rememberMailTitles,
   visibleMail,
   type Provider,
 } from './mail'
@@ -90,6 +93,15 @@ export async function handleApi(
     }
     const profile = await requireProfile(request, env.DB, userId)
     const studentId = profile.studentId
+    const signedInEmail = request.headers.get('oai-authenticated-user-email')
+    if (path === '/api/test-delivery') {
+      if (profile.role !== 'instructor')
+        throw new Problem('Only instructors can test delivery.', 403)
+      if (request.method !== 'POST') throw new Problem('Unsupported method.', 405)
+      if (Number(request.headers.get('content-length')) > 32 || (await request.text()) !== '{}')
+        throw new Problem('Test delivery does not accept message fields.')
+      return Response.json(await testDelivery(env, userId, signedInEmail), { headers })
+    }
     const retry = path === '/api/retry'
     const sending = path === '/api/send'
     const mailAction = retry || sending
@@ -177,6 +189,7 @@ export async function handleApi(
           body.data = applyChanges(state.data, body.changes)
         }
         validate(body.data, state.data)
+        rememberMailTitles(state.data, body.data)
         reopenRescheduledAlerts(state.data, body.data)
         captureGradeRisk(state.data, body.data, now)
         state.data = body.data
@@ -209,6 +222,7 @@ export async function handleApi(
         profile,
         mail: visibleMail(state.mail),
         emailConfigured,
+        deliverySetup: deliverySetup(env, signedInEmail),
         ownerName,
         storage: { usedBytes, maxBytes },
       } satisfies State,

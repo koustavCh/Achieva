@@ -1,4 +1,5 @@
 import { matchesMessage, type CourseScope } from './course-scope.ts'
+import { signalTaskLabels } from './signal-task-labels.ts'
 import { searchKey } from './student-identity.ts'
 import {
   dateLabel,
@@ -42,6 +43,8 @@ export type MailRow = {
   who?: Student
   task?: Task
   course?: Pick<Course, 'code' | 'name' | 'section' | 'semester' | 'year'>
+  dueLabel?: string
+  currentTitle?: string
 }
 
 export function receiptCourse(course: NonNullable<MailRow['course']>) {
@@ -110,7 +113,9 @@ export function mailRows(
   tasks: Map<string, Task>,
   courses: Map<string, Course>,
   scope: CourseScope,
-) {
+): MailRow[] {
+  // Use the complete task list, even when a duplicate has no reminders of its own.
+  const label = signalTaskLabels([...tasks.values()], [...courses.values()])
   return mail.flatMap((m) => {
     const who = students.get(m.studentId)
     const current = tasks.get(m.taskId)
@@ -118,7 +123,59 @@ export function mailRows(
     const task = historic?.task ?? current
     if (!matchesMessage(scope, who, task)) return []
     const course = historic?.course ?? (task && courses.get(task.courseId))
-    return [{ m, who, task, course }]
+    const dueLabel =
+      task &&
+      (m.status === 'sent' ? dateLabel(task.due) + (m.snapshot?.detail ?? '') : label(task).due)
+    const currentTitle = current && current.courseId === task?.courseId ? current.title : undefined
+    return [{ m, who, task, course, dueLabel, currentTitle }]
+  })
+}
+
+// A task can have receipts from multiple revisions. Keep one selectable ID
+// while indexing all the names and references in this course selection.
+export function mailTaskOptions(rows: MailRow[], oldTitles?: Record<string, string[]>) {
+  const groups = new Map<
+    string,
+    { primary: MailRow; titles: Map<string, string>; terms: Set<string> }
+  >()
+  for (const row of rows) {
+    const { m, task, course, dueLabel, currentTitle } = row
+    if (!task) continue
+    let group = groups.get(m.taskId)
+    if (!group) {
+      group = { primary: row, titles: new Map(), terms: new Set() }
+      groups.set(m.taskId, group)
+    }
+    const prior = group.primary.m
+    const newer =
+      m.createdAt > prior.createdAt || (m.createdAt === prior.createdAt && m.id > prior.id)
+    // Prefer a current reminder over an older receipt, regardless of list order.
+    if ((prior.status === 'sent') !== (m.status === 'sent') ? prior.status === 'sent' : newer)
+      group.primary = row
+    for (const title of [task.title, currentTitle]) {
+      if (title) group.titles.set(searchKey(title), title)
+    }
+    group.terms.add([course?.name, course && receiptCourse(course), task.kind, dueLabel].join(' '))
+  }
+  return Array.from(groups, ([id, { primary, titles, terms }]) => {
+    const { m, course, dueLabel } = primary
+    const task = primary.task!
+    const name = task.title
+    if (primary.currentTitle) {
+      for (const title of oldTitles?.[id] ?? []) titles.set(searchKey(title), title)
+    }
+    titles.delete(searchKey(name))
+    const code = course && (m.status === 'sent' ? receiptCourse(course) : course.code)
+    const otherNames = titles.size
+      ? 'Also recorded as ' + [...titles.values()].sort().join(', ')
+      : ''
+    return {
+      id,
+      name,
+      group: task.kind,
+      detail: [code, task.kind, dueLabel, otherNames].filter(Boolean).join(' · '),
+      keywords: [...terms].sort().join(' '),
+    }
   })
 }
 export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder) {
@@ -126,7 +183,7 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
   const students = new Set(filters.students),
     tasks = new Set(filters.tasks),
     statuses = new Set(filters.statuses)
-  const filtered = rows.filter(({ m, who, task, course }) => {
+  const filtered = rows.filter(({ m, who, task, course, dueLabel }) => {
     if (
       (students.size && !students.has(m.studentId)) ||
       (tasks.size && !tasks.has(m.taskId)) ||
@@ -153,6 +210,7 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
           course && receiptCourse(course),
           task && dateLabel(task.due),
           task?.due,
+          dueLabel,
           m.status === 'sent' ? m.body?.split('\n')[4] : undefined,
         ].join(' '),
       ).includes(search)

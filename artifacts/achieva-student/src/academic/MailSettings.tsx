@@ -3,7 +3,19 @@ import { deliveryExclusion } from './mail-policy'
 import { Modal, useWorkspace } from './workspace'
 
 export function MailSettings({ close }: { close: () => void }) {
-  const { data, save, emailConfigured, busy } = useWorkspace()
+  const { data, save, emailConfigured, busy, deliverySetup: setup, testDelivery } = useWorkspace()
+  const [code, setCode] = useState('')
+  const [issue, setIssue] = useState('')
+  const ready = setup?.keyPresent && setup.senderPresent && setup.inbox
+  async function sendTest() {
+    if (!ready || busy || code) return
+    setIssue('')
+    try {
+      setCode(await testDelivery())
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : 'Check the provider log before retrying.')
+    }
+  }
   const [manual, setManual] = useState(data.mailManual ?? !data.emailEnabled)
   const [ids, setIds] = useState(() =>
     data.courses
@@ -86,6 +98,56 @@ export function MailSettings({ close }: { close: () => void }) {
             : 'Preview mode is on. You can save preferences before enabling delivery.'}{' '}
           Filters only change the reminder list.
         </p>
+        {setup && (
+          <div className="mailCheck">
+            <strong>Test email delivery</strong>
+            {!ready && (
+              <p>
+                {!setup.keyPresent && (
+                  <>
+                    Add <code>RESEND_API_KEY</code> as a secret in the private site settings.{' '}
+                  </>
+                )}
+                {!setup.senderPresent && (
+                  <>
+                    Set <code>ALERT_FROM</code> to a Resend sender.{' '}
+                  </>
+                )}
+                {!setup.inbox && (
+                  <>
+                    Set <code>ACHIEVA_TEST_TO</code> to your test inbox.{' '}
+                  </>
+                )}
+                Redeploy after changing the settings.
+              </p>
+            )}
+            {setup.testOnly && (
+              <p>
+                The Resend test sender can only reach its account owner. Student reminders stay in
+                preview until you set a verified sender.
+              </p>
+            )}
+            {ready && !code && (
+              <p>
+                Send one test to {setup.inbox}. It contains no student data and won’t change your
+                settings.
+              </p>
+            )}
+            {ready && !code && (
+              <button type="button" className="btn" disabled={busy} onClick={sendTest}>
+                Send test email
+              </button>
+            )}
+            {code && (
+              <p role="status">
+                Resend accepted the test. Check {setup.inbox} for{' '}
+                <strong>Achieva delivery test {code}</strong> to confirm arrival. Repeated tests
+                within the same 10-minute window use the same code.
+              </p>
+            )}
+            {issue && <p role="alert">{issue}</p>}
+          </div>
+        )}
         <fieldset className="mailOptions">
           <legend>Delivery mode</legend>
           <label>
@@ -134,7 +196,7 @@ export function MailSettings({ close }: { close: () => void }) {
             {recipients.length === 1 ? 'recipient' : 'recipients'}. New courses require selection.
           </p>
         </fieldset>
-        {!emailConfigured && (
+        {!setup && !emailConfigured && (
           <p>
             To enable delivery, set <code>RESEND_API_KEY</code> and a verified sender in{' '}
             <code>ALERT_FROM</code> on the private server. Reload after setup.

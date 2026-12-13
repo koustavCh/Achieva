@@ -894,6 +894,33 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       setBusy(false)
     }
   }
+  async function testDelivery() {
+    if (lock.current || view !== 'instructor') throw Error('Reopen delivery settings to test.')
+    lock.current = true
+    setBusy(true)
+    try {
+      const response = await fetch('/api/test-delivery', {
+        method: 'POST',
+        headers: { ...profileHeaders(token), ...postHeaders },
+        body: '{}',
+      })
+      if (response.status === 401) {
+        leave('Your session expired. Please sign in again.')
+        return ''
+      }
+      const result = await response.json()
+      if (!response.ok || result.accepted !== true || !/^[A-F0-9]{8}$/.test(result.code))
+        throw Error(result.error || 'Check the provider log before retrying.')
+      return result.code as string
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof SyntaxError)
+        throw Error('Delivery could not be confirmed. Check the provider log before retrying.')
+      throw error
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
   async function logout() {
     if (lock.current) return
     lock.current = true
@@ -941,6 +968,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     busy,
     save: persist,
     sendMail: (targets) => persist(null, undefined, undefined, targets),
+    testDelivery,
     retryMail: (id) => persist(null, 'Email status updated', id),
     notify: setToast,
     switchView,

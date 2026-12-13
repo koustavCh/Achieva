@@ -72,6 +72,7 @@ export type Data = {
   mailTemplate?: import('./mail-template.ts').MailTemplate
   mailManual?: boolean
   mailCourses?: string[]
+  mailTaskTitles?: Record<string, string[]>
   emailEnabled: boolean
 }
 export type Risk = {
@@ -124,6 +125,12 @@ export type State = {
   data: Data
   mail: Mail[]
   emailConfigured: boolean
+  deliverySetup?: {
+    keyPresent: boolean
+    senderPresent: boolean
+    testOnly: boolean
+    inbox?: string
+  }
   ownerName: string
 }
 export type View = 'instructor' | 'student'
@@ -138,6 +145,7 @@ export type Workspace = State & {
   risks: Risk[]
   sendMail: (targets: MailTarget[]) => Promise<boolean>
   retryMail: (id: string) => Promise<boolean>
+  testDelivery: () => Promise<string>
   save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
   busy: boolean
   navigate: (path: string, mode?: 'opt-in-roster') => void

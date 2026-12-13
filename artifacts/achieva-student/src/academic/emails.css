@@ -73,6 +73,26 @@
   resize: vertical;
   min-height: 5rem;
 }
+.mailCheck {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1rem;
+  background: #f3f6fd;
+  border-radius: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.mailCheck p {
+  margin: 0;
+  font-size: 0.93rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.mailCheck [role='alert'] {
+  color: #ad253b;
+}
+.mailCheck .btn {
+  justify-self: start;
+}
 .mailOptions {
   display: grid;
   gap: 0.65rem;

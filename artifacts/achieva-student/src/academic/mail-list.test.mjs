@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { emptyFilters, listMail, mailPresets, mailRows, readMailList } from './mail-list.ts'
+import {
+  emptyFilters,
+  listMail,
+  mailPresets,
+  mailRows,
+  mailTaskOptions,
+  readMailList,
+} from './mail-list.ts'
 
 const index = (items) => new Map(items.map((item) => [item.id, item]))
 const students = index([
@@ -76,6 +83,60 @@ test('search normalizes whitespace, case and Unicode and includes the actual rec
   assert.equal(ids({ query: 'Quiz 2' }), 'dbca')
   assert.equal(ids({ query: 'Lab' }), 'f')
   assert.equal(ids({ query: 'check-in' }), 'fedbca')
+})
+
+test('the visible reference identifies only its task even when the other twin has no mail', () => {
+  const twins = ['quiz1abcdef', 'quiz2abcdef'].map((id) => ({
+    ...task(id, 'x', 'Midterm', 'Exam', 20),
+    maxPoints: 100,
+  }))
+  const copies = twins.map((item, i) => message('copy' + i, 'one', item.id, 'preview', 1))
+  for (const source of [copies, copies.slice(0, 1)]) {
+    const set = mailRows(source, students, index(twins), courses, { ids: ['x'], match: 'any' })
+    assert.match(set[0].dueLabel, /Ref 1abcdef$/)
+    for (const query of ['Ref 1abcdef', '  REF    1ABCDEF ', '1abcdef', set[0].dueLabel])
+      assert.equal(ids({ query }, undefined, set), 'copy0')
+    assert.equal(ids({ query: 'Ref 1abcdef', tasks: [twins[1].id] }, undefined, set), '')
+    assert.equal(ids({ query: 'Ref 1abcdef', statuses: ['Accepted'] }, undefined, set), '')
+    assert.match(mailTaskOptions(set)[0].detail, /Ref 1abcdef/)
+  }
+})
+
+test('renamed tasks have one option with all available names, preserving each receipt and its reference', () => {
+  const current = { ...tasks.get('q1'), title: 'New project', kind: 'Project' }
+  const receipt = {
+    ...messages[0],
+    snapshot: {
+      task: { ...tasks.get('q1'), title: 'First exam', kind: 'Exam' },
+      course: courses.get('x'),
+      detail: ' · Ref abcdef',
+    },
+  }
+  const legacy = {
+    ...messages[0],
+    id: 'l',
+    body: 'Here’s a study reminder for this task.\n\nCS 9 · Intro\nOld quiz (Quiz)\nDue Thu, 17 Dec 2026 17:00:00 UTC',
+  }
+  const source = mailRows([receipt, legacy, messages[1]], students, index([current]), courses, {
+    ids: [],
+    match: 'any',
+  })
+  const before = structuredClone(source)
+  const history = { q1: ['Old quiz', 'Practice test'], q2: ['Out of scope'] }
+  const choices = mailTaskOptions(source, history)
+  assert.deepEqual(choices, mailTaskOptions([...source].reverse(), history))
+  assert.equal(choices.length, 1)
+  assert.equal(choices[0].name, 'New project')
+  assert.equal(choices[0].group, 'Project')
+  for (const title of ['First exam', 'Old quiz', 'Practice test'])
+    assert.ok(choices[0].detail.includes(title))
+  assert.ok(!choices[0].detail.includes('Out of scope'))
+  assert.ok(choices[0].keywords.includes('Ref abcdef'))
+  assert.equal(ids({ tasks: ['q1'] }, undefined, source), 'bal')
+  assert.equal(ids({ query: 'Ref abcdef' }, undefined, source), 'a')
+  assert.equal(ids({ query: 'New project' }, undefined, source), 'b')
+  assert.equal(ids({ query: 'Old quiz' }, undefined, source), 'l')
+  assert.deepEqual(source, before)
 })
 
 test('Created filters include entire local days at both daylight saving transitions', () => {

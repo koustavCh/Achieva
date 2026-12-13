@@ -859,7 +859,6 @@ export function Emails() {
   const enabled = data.emailEnabled && emailConfigured
   const scoped = mailRows(mail, students, tasks, courses, scope)
   const filtered = listMail(scoped, filters, order)
-  const taskLabel = signalTaskLabels(data.tasks, data.courses)
   const detail = (m: Mail, task?: Task) =>
     m.status === 'sent' ? (m.snapshot?.detail ?? '') : task ? taskQualifier(task, data.tasks) : ''
   const chosen = mail.find((m) => m.id === selected)
@@ -930,7 +929,7 @@ export function Emails() {
               ? data.mailManual
                 ? 'Review and confirm each submission.'
                 : 'Instructor saves can send eligible reminders automatically.'
-              : 'New messages stay in this workspace. No email is sent.'}{' '}
+              : 'Student reminders stay in this workspace. No student email is sent.'}{' '}
             {enabled &&
               'Delivery covers ' +
                 countAllowed +
@@ -1008,7 +1007,7 @@ export function Emails() {
                 </tr>
               </thead>
               <tbody>
-                {shown.map(({ m, who, task, course }) => (
+                {shown.map(({ m, who, task, course, dueLabel }) => (
                   <tr key={m.id} onClick={() => setSelected(m.id)}>
                     <td className="sgStudent">
                       <div className="mailSelect">
@@ -1048,11 +1047,7 @@ export function Emails() {
                       {course && (
                         <small>
                           {m.status === 'sent' ? receiptCourse(course) : course.code} · {task?.kind}
-                          {task &&
-                            ' · ' +
-                              (m.status === 'sent'
-                                ? dateLabel(task.due) + (m.snapshot?.detail ?? '')
-                                : taskLabel(task).due)}
+                          {dueLabel && ' · ' + dueLabel}
                         </small>
                       )}
                     </td>

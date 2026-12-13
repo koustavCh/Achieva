@@ -144,6 +144,124 @@ function fixture() {
   }
 }
 
+test('instructor test uses only the server inbox and never initializes the roster or sends a student reminder', async (t) => {
+  const { call, db, env, provider } = harness(t, true)
+  env.ALERT_FROM = 'Achieva <onboarding@resend.dev>'
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+  const path = '/api/test-delivery'
+  await call('GET', undefined, 'a', 405, path)
+  await call('POST', { to: 'other@fixture.school' }, 'a', 422, path)
+  await call('POST', { subject: 'override' }, 'a', 422, path)
+  await call('POST', { preview: true }, 'a', 422, path)
+  assert.equal(provider.length, 0)
+  t.mock.method(Date, 'now', () => Date.parse('2030-01-01T12:00:00Z'))
+  const check = () => call('POST', {}, 'a', 200, path)
+  const result = await check()
+  assert.equal(result.accepted, true)
+  assert.match(result.code, /^[A-F0-9]{8}$/)
+  assert.deepEqual(await check(), result)
+  assert.equal(provider.length, 2)
+  const first = provider[0]
+  assert.equal(first.url, 'https://api.resend.com/emails')
+  assert.equal(first.redirect, 'error')
+  assert.equal(first.headers['Idempotency-Key'], provider[1].headers['Idempotency-Key'])
+  assert.equal(first.body, provider[1].body)
+  assert.equal(first.headers.Authorization, 'Bearer test-fixture')
+  const message = JSON.parse(first.body)
+  assert.deepEqual(message.to, ['owner@fixture.school'])
+  assert.equal(message.subject, 'Achieva delivery test ' + result.code)
+  assert.ok(message.text.includes(result.code))
+  assert.doesNotMatch(first.body, /example\.com|exam|risk|grade|BIO 115|test-fixture/i)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM workspaces').get().n, 0)
+  const state = await call()
+  assert.equal(state.emailConfigured, false)
+  assert.equal(state.deliverySetup.testOnly, true)
+  assert.equal(state.deliverySetup.inbox, 'o•••@fixture.school')
+  assert.doesNotMatch(JSON.stringify(state), /owner@fixture.school|test-fixture|onboarding@resend/)
+  state.data.emailEnabled = true
+  await call('PUT', { version: state.version, data: state.data }, 'a', 422)
+  assert.equal(provider.length, 2)
+})
+
+test('delivery check rejects missing settings, missing sessions, invalid inboxes and student access', async (t) => {
+  const { call, env, db, provider } = harness(t)
+  const path = '/api/test-delivery'
+  await call('POST', {}, 'a', 422, path)
+  env.RESEND_API_KEY = 'fixture'
+  env.ALERT_FROM = 'sender@fixture.school'
+  await call('POST', {}, 'a', 422, path)
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school, second@fixture.school'
+  await call('POST', {}, 'a', 422, path)
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+  await call('POST', {}, 'unknown', 401, path)
+  db.prepare(
+    "UPDATE profile_sessions SET role='student', student_id='st-01' WHERE owner_id='a'",
+  ).run()
+  await call('POST', {}, 'a', 403, path)
+  assert.equal((await call()).deliverySetup, undefined)
+  assert.equal(provider.length, 0)
+})
+
+test('the instructor test uses Sites identity by default, masks provider errors and leaves the workspace untouched', async (t) => {
+  const { call, env, provider, fail } = harness(t, true)
+  const initial = await call()
+  const request = () =>
+    handleApi(
+      new Request('https://test.invalid/api/test-delivery', {
+        method: 'POST',
+        body: '{}',
+        headers: {
+          ...profileHeader('a'),
+          'oai-authenticated-user-email': 'teacher@fixture.school',
+        },
+      }),
+      env,
+      'a',
+      'Owner',
+    )
+  const accepted = await request()
+  assert.equal(accepted.status, 200)
+  assert.deepEqual(JSON.parse(provider[0].body).to, ['teacher@fixture.school'])
+  fail()
+  const rejection = await request()
+  assert.equal(rejection.status, 502)
+  assert.doesNotMatch(await rejection.text(), /test-fixture|not exposed|teacher@/)
+  for (const id of ['', '  ', 4, null]) {
+    globalThis.fetch.mock.mockImplementationOnce(async () => Response.json({ id }))
+    assert.equal((await request()).status, 502)
+  }
+  globalThis.fetch.mock.mockImplementationOnce(async () => {
+    throw Error('provider details')
+  })
+  const unknown = await request()
+  assert.equal(unknown.status, 502)
+  assert.doesNotMatch(await unknown.text(), /provider details/)
+  assert.deepEqual(await call(), initial)
+})
+
+test('the instructor task picker retains unsent names on rename and drops them on deletion', async (t) => {
+  const { call, put, provider } = harness(t)
+  let state = await put({ ...(await call()), data: fixture() })
+  const rename = async (title) => {
+    state.data.tasks[1].title = title
+    state.data.mailTaskTitles = { new: ['Untrusted title'] }
+    state = await put(state)
+    assert.deepEqual(state, await call())
+  }
+  await rename('Final exam')
+  assert.deepEqual(state.data.mailTaskTitles, { new: ['Internal task name'] })
+  assert.ok(state.mail[0].body.includes('Final exam'))
+  assert.ok(!state.mail[0].body.includes('Internal task name'))
+  await rename('Capstone')
+  assert.deepEqual(state.data.mailTaskTitles, { new: ['Internal task name', 'Final exam'] })
+  await rename('  FINAL   EXAM ')
+  assert.deepEqual(state.data.mailTaskTitles, { new: ['Internal task name', 'Capstone'] })
+  state.data.tasks.pop()
+  state = await put(state)
+  assert.equal(state.data.mailTaskTitles, undefined)
+  assert.equal(provider.length, 0)
+})
+
 test('owner isolation, persisted seed, safe preview and optimistic concurrency', async (t) => {
   const { call, put, provider } = harness(t)
   await call('GET', undefined, '', 401)
