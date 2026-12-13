@@ -1,4 +1,5 @@
 import { normalizedEmail } from '../src/academic/student-email'
+import { reminderDetail } from '../src/academic/task-details'
 import { renderReminder } from '../src/academic/mail-template'
 import {
   deliveryExclusion,
@@ -7,7 +8,14 @@ import {
   openHighRisks,
 } from '../src/academic/mail-policy'
 import { calculateRisks } from '../src/academic/risk'
-import { isAssigned, type Data, type Mail, type Student, type Task } from '../src/academic/types'
+import {
+  isAssigned,
+  type Data,
+  type Mail,
+  type Risk,
+  type Student,
+  type Task,
+} from '../src/academic/types'
 import { Problem, validEmail, object } from './validation'
 
 export type Provider = { RESEND_API_KEY?: string; ALERT_FROM?: string }
@@ -94,25 +102,44 @@ export function reconcile(
   retry?: string,
   now = Date.now(),
   targets?: ReturnType<typeof readSelection>,
+  clockRefresh = false,
 ) {
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
   const courses = new Map(data.courses.map((c) => [c.id, c]))
-  const active = openHighRisks(data, calculateRisks(data, now))
-  const old = new Map(previous.map((m) => [pair(m), m]))
+  const highSince = clockRefresh ? new Map<Risk, number>() : undefined
+  const active = openHighRisks(data, calculateRisks(data, now, highSince))
+  // A task can have an unconfirmed attempt at a previous address. Keep its
+  // original provider key and retry clock even while another address is active.
+  const old = new Map<string, PendingMail[]>()
+  for (const m of previous) {
+    const key = pair(m)
+    const bucket = old.get(key) ?? []
+    bucket.push(m)
+    old.set(key, bucket)
+  }
   const mail: PendingMail[] = []
   let queued = 0
   for (const risk of active) {
     const student = students.get(risk.studentId)!
     const task = tasks.get(risk.taskId)!
     const key = pair(risk)
-    const prior = old.get(key)
-    if (prior?.status === 'sent') continue
-    old.delete(key)
-    const content = renderReminder(courses.get(task.courseId)!, task, data.mailTemplate)
-    const sameRecipient = prior && normalizedEmail(prior.to) === normalizedEmail(student.email)
-    const entry: PendingMail =
-      prior && sameRecipient ? { ...prior } : logEntry(student, task, now, content)
+    const matches = old.get(key) ?? []
+    if (matches.some((m) => m.status === 'sent')) continue
+    const prior = matches.find((m) => normalizedEmail(m.to) === normalizedEmail(student.email))
+    const needsReview = matches.some((m) => m.status === 'failed' || m.status === 'waiting')
+    // Unattempted waiting reminders may follow an address correction, but
+    // remain manual. Retain each actual failed attempt until resolved.
+    old.set(
+      key,
+      matches.filter((m) => m !== prior && m.status === 'failed'),
+    )
+    const detail = reminderDetail(task, data.tasks)
+    const content = renderReminder(courses.get(task.courseId)!, task, data.mailTemplate, detail)
+    const entry: PendingMail = prior
+      ? { ...prior }
+      : logEntry(student, task, highSince?.get(risk) ?? now, content)
+    if (needsReview && entry.status === 'preview') entry.status = 'waiting'
     delete entry.inactive
     if (entry.status === 'failed' && entry.error === legacyOverflow) {
       entry.status = 'waiting'
@@ -120,7 +147,9 @@ export function reconcile(
     // Re-evaluate the current deadline on every save and read.
     if (entry.retryBlocked) {
       delete entry.retryBlocked
-      delete entry.error
+      if (entry.failureReason) entry.error = entry.failureReason
+      else delete entry.error
+      delete entry.failureReason
     }
     if (entry.status === 'preview' || entry.status === 'waiting') {
       Object.assign(entry, content, { to: student.email })
@@ -138,6 +167,7 @@ export function reconcile(
       const reason = deadline > now ? changedTask : deadlinePassed
       if (retry === entry.id) throw new Problem(reason)
       if (entry.status !== 'queued') {
+        if (entry.status === 'failed' && entry.error) entry.failureReason = entry.error
         entry.retryBlocked = true
         entry.error = reason
       }
@@ -170,7 +200,17 @@ export function reconcile(
         entry.sendBefore = deadline
         entry.retrying = retrying
         if (fromWaiting) entry.fromWaiting = true
-        if (!retrying) entry.createdAt = new Date(now).toISOString()
+        if (!retrying) {
+          entry.firstAttemptAt = new Date(now).toISOString()
+          const { id, code, name, section, semester, year } = courses.get(task.courseId)!
+          const { id: taskId, title, courseId, kind, maxPoints, due } = task
+          entry.snapshot = {
+            task: { id: taskId, title, courseId, kind, maxPoints, due },
+            course: { id, code, name, section, semester, year },
+            detail,
+          }
+        }
+        if (retrying && entry.error) entry.failureReason = entry.error
         delete entry.error
       } else {
         // Hold for explicit review. No delivery claim or retry clock yet.
@@ -182,7 +222,7 @@ export function reconcile(
   // Losing eligibility (e.g. dropping a course) must not erase a receipt
   // or create a fresh delivery key for an unconfirmed attempt. Deleting
   // the student or task permanently removes their outbox records.
-  for (const prior of old.values()) {
+  for (const prior of Array.from(old.values()).flat()) {
     if (prior.status !== 'sent' && prior.status !== 'failed' && prior.status !== 'waiting') continue
     const student = students.get(prior.studentId)
     const task = tasks.get(prior.taskId)
@@ -202,13 +242,17 @@ export function reconcile(
       'This message is no longer eligible. Check the task, consent and delivery settings.',
     )
   }
-  return mail.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  return mail.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
 }
 
 export function recoverInterrupted(mail: PendingMail[]) {
   for (const m of mail) {
-    if (m.status === 'queued' && Date.now() - (m.reservedAt ?? Date.parse(m.createdAt)) > 90_000) {
+    if (
+      m.status === 'queued' &&
+      Date.now() - (m.reservedAt ?? Date.parse(m.firstAttemptAt ?? m.createdAt)) > 90_000
+    ) {
       clearReservation(m)
+      delete m.failureReason
       m.status = 'failed'
       m.error = 'Delivery confirmation was interrupted. Check the provider log before retrying.'
     }
@@ -225,15 +269,22 @@ export async function deliver(entry: PendingMail, env: Provider) {
   const now = Date.now()
   if (sendBefore === undefined || !(sendBefore > now)) {
     entry.status = retrying ? 'failed' : fromWaiting ? 'waiting' : 'preview'
+    if (!retrying) {
+      delete entry.firstAttemptAt
+      delete entry.snapshot
+    }
     entry.retryBlocked = true
     entry.error = deadlinePassed
     return
   }
   if (retrying && retryExpired({ ...entry, status: 'failed' }, now)) {
     entry.status = 'failed'
-    entry.error = 'The retry window ended before submission. Check the provider log.'
+    entry.error =
+      entry.failureReason ?? 'The retry window ended before submission. Check the provider log.'
+    delete entry.failureReason
     return
   }
+  delete entry.failureReason
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',

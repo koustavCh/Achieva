@@ -8,6 +8,7 @@ import {
   type MailTemplate,
 } from './mail-template'
 import { Modal, useWorkspace } from './workspace'
+import { reminderDetail } from './task-details'
 import { dateLabel } from './types'
 
 export function MailTemplateEditor({
@@ -33,6 +34,7 @@ export function MailTemplateEditor({
     course ?? { name: 'Sample course', code: 'BIO 101', section: '1' },
     task ?? { title: 'Practice quiz', kind: 'Quiz', due: '2030-05-01T18:00:00Z' },
     template,
+    task ? reminderDetail(task, tasks) : '',
   )
   return (
     <Modal title="Email template" onClose={close} wide>
@@ -83,6 +85,7 @@ export function MailTemplateEditor({
                 return (
                   <option key={t.id} value={t.id}>
                     {c.code} · {c.section} · {t.title} · {dateLabel(t.due)}
+                    {reminderDetail(t, tasks)}
                   </option>
                 )
               })}

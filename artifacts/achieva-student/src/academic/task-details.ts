@@ -34,21 +34,34 @@ export function taskQualifier(task: Task, tasks: readonly Task[], prefix = ' · 
 export function taskDescription(task: Task, tasks: readonly Task[] = []) {
   const deadline = deadlineFormat.format(new Date(task.due))
   const detail = deadline + ' · ' + task.maxPoints + (task.maxPoints === 1 ? ' pt' : ' pts')
-  // Include a short, unique reference only when the visible details still coincide.
-  const twins = matchingTitles(task, tasks).filter(
-    (other) =>
-      other.id !== task.id &&
-      other.maxPoints === task.maxPoints &&
-      deadlineFormat.format(new Date(other.due)) === deadline,
-  )
-  if (!twins.length) return detail
+  return detail + taskReference(task, tasks)
+}
+
+// Use the same reference in the browser and Worker, even in different time zones.
+function taskReference(task: Task, tasks: readonly Task[]) {
+  // Equal minutes can also display identically when a clock turns back.
+  // Cover half-hour through two-hour changes independent of the viewer's zone.
+  const minute = Math.floor(Date.parse(task.due) / 60000)
+  const twins = matchingTitles(task, tasks).filter((other) => {
+    if (other.id === task.id || other.maxPoints !== task.maxPoints) return false
+    const gap = Math.abs(Math.floor(Date.parse(other.due) / 60000) - minute)
+    return gap <= 120 && gap % 30 === 0
+  })
+  if (!twins.length) return ''
   let length = 6
   while (
     length < task.id.length &&
     twins.some((other) => other.id.slice(-length) === task.id.slice(-length))
   )
     length++
-  return detail + ' · Ref ' + task.id.slice(-length)
+  return ' · Ref ' + task.id.slice(-length)
+}
+
+export function reminderDetail(task: Task, tasks: readonly Task[]) {
+  if (matchingTitles(task, tasks).length < 2) return ''
+  return (
+    ' · ' + task.maxPoints + (task.maxPoints === 1 ? ' pt' : ' pts') + taskReference(task, tasks)
+  )
 }
 
 export function taskMatches(task: Task, course: Course | undefined, query: string) {

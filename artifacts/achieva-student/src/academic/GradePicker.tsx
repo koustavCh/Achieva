@@ -50,6 +50,7 @@ export function GradePopover({
           sideOffset={6}
           collisionPadding={10}
           onKeyDown={(event) => {
+            if ((event.target as HTMLInputElement).type === 'date') return
             if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
             const options = Array.from(
               event.currentTarget.querySelectorAll<HTMLInputElement>('input:enabled'),

@@ -117,7 +117,7 @@ export async function handleApi(
       // A removed secret must not prevent unrelated edits after reloading.
       if (!emailConfigured) state.data.emailEnabled = false
       // Refresh time-dependent previews without sending mail on a read.
-      state.mail = reconcile(state.data, state.mail, false)
+      state.mail = reconcile(state.data, state.mail, false, undefined, Date.now(), undefined, true)
       usedBytes = storageUsed(state)
     } else {
       if (Number(request.headers.get('content-length')) > maxBytes)
@@ -135,6 +135,10 @@ export async function handleApi(
       if (state.mail.some((m) => m.status === 'queued'))
         throw new Problem('Email delivery is in progress. Refresh in a moment.', 409)
       const now = Date.now()
+      // The instructor retains permission to save records in a learner preview.
+      // That UI is never a delivery trigger, even for an unrelated pending task.
+      if ('preview' in body && (typeof body.preview !== 'boolean' || mailAction))
+        throw new Problem('Invalid preview action.')
       const previousTemplate = JSON.stringify(state.data.mailTemplate)
       const targets = sending ? readSelection(body.selection) : undefined
       if (sending) {
@@ -144,6 +148,9 @@ export async function handleApi(
         if (typeof body.id !== 'string' || !body.id.trim())
           throw new Problem('Missing message ID.', 400)
       } else {
+        // Materialize clock-only changes before applying edits. An edit that
+        // creates a new preview gets the edit time, even for an older grade.
+        state.mail = reconcile(state.data, state.mail, false, undefined, now, undefined, true)
         if (studentId) {
           if ('data' in body || !('changes' in body))
             throw new Problem('Only study record changes are allowed.', 403)
@@ -151,7 +158,7 @@ export async function handleApi(
           validate(merged, state.data)
           state.data = merged
           // A personal save cannot trigger delivery or change instructor settings.
-          state.mail = reconcile(state.data, state.mail, false)
+          state.mail = reconcile(state.data, state.mail, false, undefined, now)
           await writeStored(env.DB, userId, state)
           return Response.json(
             {
@@ -180,10 +187,13 @@ export async function handleApi(
       state.mail = reconcile(
         state.data,
         state.mail,
-        emailConfigured && previousTemplate === JSON.stringify(state.data.mailTemplate),
+        emailConfigured &&
+          !body.preview &&
+          previousTemplate === JSON.stringify(state.data.mailTemplate),
         retry ? (body.id as string) : undefined,
         now,
         targets,
+        mailAction,
       )
       // Claim the outbox atomically with the data update. Losing writers never send.
       usedBytes = await writeStored(env.DB, userId, state)

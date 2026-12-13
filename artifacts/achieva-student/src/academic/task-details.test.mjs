@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { localDeadline, taskDescription, taskMatches, taskScopeSummary } from './task-details.ts'
+import {
+  localDeadline,
+  reminderDetail,
+  taskDescription,
+  taskMatches,
+  taskScopeSummary,
+} from './task-details.ts'
 
 const course = { id: 'math', code: 'MATH 240', name: 'Linear Algebra' }
 const task = {
@@ -69,4 +75,13 @@ test('reject a skipped local hour and preserve an existing deadline during the r
   assert.equal(localDeadline('2027-11-07T01:30', laterOccurrence), laterOccurrence)
   process.env.TZ = 'UTC'
   assert.equal(localDeadline('2027-03-14T02:30'), '2027-03-14T02:30:00.000Z')
+})
+
+test('duplicate tasks stay distinct in a repeated local hour and use the same references in mail', () => {
+  const early = { ...task, due: '2027-11-07T05:30:00Z' }
+  const late = { ...task, id: 'task-b123456', due: '2027-11-07T06:30:00Z' }
+  const tasks = [early, late]
+  assert.notEqual(taskDescription(early, tasks), taskDescription(late, tasks))
+  assert.notEqual(reminderDetail(early, tasks), reminderDetail(late, tasks))
+  for (const t of tasks) assert.ok(taskDescription(t, tasks).endsWith(reminderDetail(t, tasks)))
 })

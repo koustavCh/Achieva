@@ -6,8 +6,9 @@ export const termLabel = (course: Course) =>
 export const termOrder = (c: Course) =>
   (c.year ?? 0) * 4 + semesters.findIndex((t) => t === c.semester)
 const key = (s: string) => searchKey(s).replace(/\s/g, '')
+export const sectionNumber = (section: string) => key(section).replace(/^0+(?=\d+$)/, '')
 export function sectionKey(c: Course) {
-  return JSON.stringify([key(c.code), key(c.section).replace(/^0+(?=\d+$)/, ''), termLabel(c)])
+  return JSON.stringify([key(c.code), sectionNumber(c.section), termLabel(c)])
 }
 export function identityProblem(c: Course, courses: Course[]) {
   if (

@@ -1,3 +1,4 @@
+import { taskQualifier } from './task-details'
 import { normalizedEmail } from './student-email'
 import { useWorkspace, Modal } from './workspace'
 import type { Mail } from './types'
@@ -76,6 +77,7 @@ export function MailReview({
               <br />
               <small>
                 {course?.code} · {task?.title}
+                {task && taskQualifier(task, data.tasks)}
               </small>
             </summary>
             <article className="sgMessage">

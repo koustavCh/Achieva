@@ -43,6 +43,7 @@ export function renderReminder(
   course: Pick<Course, 'code' | 'name' | 'section' | 'semester' | 'year'>,
   task: Pick<Task, 'title' | 'due' | 'kind'>,
   template = defaultTemplate,
+  detail = '',
 ) {
   const { subject, text } = templateStyles[template.style]
   const title = [
@@ -57,7 +58,7 @@ export function renderReminder(
   const note = template.note.trim()
   const body = [
     'Here’s a study reminder for this task.',
-    [title, task.title + ' (' + task.kind + ')', 'Due ' + due].join('\n'),
+    [title, task.title + ' (' + task.kind + ')' + detail, 'Due ' + due].join('\n'),
     text,
     note && 'From your instructor\n' + note,
     'Achieva uses an illustrative model to suggest reminders. This message has no effect on your grade.',

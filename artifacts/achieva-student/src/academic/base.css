@@ -589,7 +589,15 @@ input::placeholder {
   font-size: 0.94rem;
   line-height: 1.6;
 }
+.asStudent p {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 450;
+  line-height: 1.4;
+}
 .asStudent {
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 24px;
   padding: 9px 15px;

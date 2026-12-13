@@ -1,4 +1,4 @@
-import { termLabel, termOrder } from './course-identity.ts'
+import { sectionNumber, termLabel, termOrder } from './course-identity.ts'
 import { matchesStudent, type CourseScope } from './course-scope.ts'
 import { searchKey } from './student-identity.ts'
 import {
@@ -73,9 +73,12 @@ export function courseMatches(c: Course, query: string) {
       c.code.replace(/\s/g, ''),
     ].join(' '),
   )
-  const term = searchKey(query)
+  const input = searchKey(query)
+  const code = searchKey(c.code)
+  // A literal course code such as SEC 101 takes precedence over section syntax.
+  const term = input === code || input.startsWith(code + ' ') ? input.slice(code.length) : input
   for (const part of term.matchAll(/(?:^|\s)(?:section|sec)\s+(\S+)/g)) {
-    if (part[1] !== searchKey(c.section)) return false
+    if (sectionNumber(part[1]) !== sectionNumber(c.section)) return false
   }
   const remaining = term.replace(/(?:^|\s)(?:section|sec)\s+\S+/g, ' ')
   return remaining.split(' ').every((word) => fields.includes(word))

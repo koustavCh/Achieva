@@ -176,13 +176,13 @@ export function SectionRoster({ course, filtered }: { course: Course; filtered: 
                           type="checkbox"
                           disabled={locked}
                           checked={current !== pending.has(s.id)}
-                          onChange={() =>
+                          onChange={() => {
+                            const deselecting = pending.has(s.id)
+                            if (!current && deselecting && added.length === 1) include(false)
                             select(
-                              pending.has(s.id)
-                                ? changes.filter((k) => k !== s.id)
-                                : [...changes, s.id],
+                              deselecting ? changes.filter((k) => k !== s.id) : [...changes, s.id],
                             )
-                          }
+                          }}
                         />
                         <span>
                           <b>{s.name}</b>

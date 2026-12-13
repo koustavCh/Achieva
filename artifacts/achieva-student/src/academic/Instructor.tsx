@@ -35,7 +35,13 @@ import { rosterRows } from './roster'
 import { readSort, StudentSort } from './StudentSort'
 import { CourseFilter } from './CourseFilter'
 import { dropEnrollment } from './enrollment'
-import { readGradeLink, readStudentLink, writeGradeLink, gradeChoice } from './gradebook-link'
+import {
+  readGradeLink,
+  readStudentLink,
+  writeGradeLink,
+  gradeChoice,
+  gradeIds,
+} from './gradebook-link'
 import { GradePicker } from './GradePicker'
 import { GradeStatusFilter } from './GradeStatusFilter'
 import {
@@ -706,8 +712,9 @@ export function Students() {
           </ul>
           <p>
             This removes the selected students from the entire roster, including active and archived
-            course enrollments, {labelCount(n, 'grade')}, study plans and alerts. This cannot be
-            undone.
+            course enrollments, {labelCount(n, 'grade')}, study plans and alerts. This also
+            permanently deletes their email history in Achieva, including delivery receipts. This
+            cannot be undone.
           </p>
         </>
       ),
@@ -1648,12 +1655,13 @@ export function Gradebook() {
             This permanently removes the task for the entire course
             {n > 0 && ' and deletes ' + labelCount(n, 'grade')}
             {hidden > 0 && ', including ' + hidden + ' outside the current filter'}. Linked study
-            plans and alerts will be kept without the task.
+            plans and alerts will be kept without the task. This permanently deletes the task’s
+            email history in Achieva, including delivery receipts.
           </p>
         </>
       ),
-      action: () =>
-        save((d) => {
+      action: async () => {
+        const ok = await save((d) => {
           d.tasks = d.tasks.filter((k) => k.id !== t.id)
           d.grades = d.grades.filter((g) => g.taskId !== t.id)
           for (const p of [...d.plans, ...d.reminders]) if (p.taskId === t.id) delete p.taskId
@@ -1662,7 +1670,16 @@ export function Gradebook() {
           d.dismissed = d.dismissed.filter(
             (k) => !((k.startsWith('risk:') || k.startsWith('due:')) && k.endsWith(':' + t.id)),
           )
-        }, 'Task deleted'),
+        }, 'Task deleted')
+        if (ok)
+          setLink((previous) => {
+            const ids = gradeIds(previous.task)
+            return ids.includes(t.id)
+              ? { ...previous, task: gradeChoice(ids.filter((id) => id !== t.id)) }
+              : previous
+          })
+        return ok
+      },
     })
   }
   let recovery: ReactNode = null

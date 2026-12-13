@@ -27,6 +27,12 @@ test('course search combines code, section, instructor, title and room without c
   assert(!courseMatches(c, 'section 09'))
   assert(!courseMatches(c, 'section 01'))
   assert(courseMatches(c, 'CS301 sec 02'))
+  assert(courseMatches(c, 'CS301 section 2'))
+  assert(courseMatches(c, 'CS 301 sec 002'))
+  assert(!courseMatches(c, 'CS301 section 20'))
+  assert(courseMatches({ ...c, code: 'SEC 101' }, 'SEC 101'))
+  assert(courseMatches({ ...c, code: 'SEC 101' }, 'SEC 101 section 2'))
+  assert(!courseMatches({ ...c, code: 'SEC 101' }, 'SEC 101 section 1'))
 })
 test('course filters recompute the roster, equal-weight average and counts for All vs Any', () => {
   const any = courseSummary(data, c, { ids: ['a', 'b'], match: 'any' })

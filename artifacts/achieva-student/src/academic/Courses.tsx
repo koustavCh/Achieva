@@ -1,5 +1,5 @@
 import { Performance, CompareCourses } from './CourseReports'
-import { taskDescription } from './task-details'
+import { taskDescription, taskQualifier } from './task-details'
 import { SectionRoster } from './SectionRoster'
 import { termLabel, termOrder } from './course-identity'
 import { CourseEditor, CourseActions } from './CourseEditor'
@@ -628,6 +628,7 @@ function CoursePage({
             {items.map((t) => {
               const marks = grades.filter((g) => g.taskId === t.id)
               const closed = done.has(t.id)
+              const qualifier = taskQualifier(t, data.tasks)
               const overdue = !closed && Date.parse(t.due) < Date.now()
               return (
                 <div className="acLine" key={t.id}>
@@ -635,7 +636,9 @@ function CoursePage({
                     <input
                       type="checkbox"
                       checked={closed}
-                      aria-label={'Mark ' + t.title + (closed ? ' incomplete' : ' complete')}
+                      aria-label={
+                        'Mark ' + t.title + qualifier + (closed ? ' incomplete' : ' complete')
+                      }
                       disabled={busy}
                       onChange={() => toggleDone(t.id)}
                     />
@@ -655,7 +658,8 @@ function CoursePage({
                       <strong>{t.title}</strong>
                     )}
                     <span className="acSmall">
-                      {t.kind} · {canGrade ? taskDescription(t, data.tasks) : dateLabel(t.due)}
+                      {t.kind} ·{' '}
+                      {canGrade || qualifier ? taskDescription(t, data.tasks) : dateLabel(t.due)}
                       {learner && overdue ? ' · Overdue' : ''}
                     </span>
                     {canGrade && (
@@ -675,6 +679,7 @@ function CoursePage({
                     !closed ? (
                       <button
                         className="acLink"
+                        aria-label={'Plan study time for ' + t.title + qualifier}
                         onClick={() => open('/planner?new=1&task=' + encodeURIComponent(t.id))}
                       >
                         <CalendarPlus size={16} /> Plan

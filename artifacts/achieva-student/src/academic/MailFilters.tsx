@@ -1,3 +1,4 @@
+import { dateLabel } from './types'
 import { useState } from 'react'
 import { GradePicker, GradePopover } from './GradePicker'
 import { SignalChoices } from './SignalChoices'
@@ -6,6 +7,7 @@ import { SortLevels } from './SortLevels'
 import { signalTaskLabels } from './signal-task-labels'
 import { useWorkspace } from './workspace'
 import {
+  receiptCourse,
   mailFields,
   mailPresets,
   mailLabels,
@@ -39,7 +41,10 @@ export function MailPickers({
       detail: who?.email ?? m.to,
     })
     if (task && !tasks.has(task.id)) {
-      const label = taskLabel(task)
+      const label =
+        m.status === 'sent' && course
+          ? { course: receiptCourse(course), due: dateLabel(task.due) + (m.snapshot?.detail ?? '') }
+          : taskLabel(task)
       tasks.set(task.id, {
         id: task.id,
         name: task.title,

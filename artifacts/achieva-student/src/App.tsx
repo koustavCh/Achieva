@@ -359,6 +359,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
               ))}
             </select>
             <button onClick={() => switchView('instructor')}>Exit student view</button>
+            <p>Edits save to this student’s records. Preview edits never send email.</p>
           </div>
         )}
         <div key={view + (personal ? student?.id : '') + route + '#' + visit}>
@@ -568,15 +569,32 @@ export default function App() {
   return <WorkspaceSession key={token} token={token} leave={leave} />
 }
 
+// Preview choices are optional. React state remains authoritative if storage
+// is blocked, unavailable or full.
+function readChoice(key: string) {
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+function storeChoice(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    /* use the current tab state */
+  }
+}
+
 function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: string) => void }) {
   const [state, setState] = useState<State>()
   const [route, setRoute] = useState(current)
   const [visit, setVisit] = useState(0)
   const [conflict, setConflict] = useState('')
   const [revision, setRevision] = useState(0)
-  const [preview, setPreview] = useState(sessionStorage.getItem('ach-view') === 'student')
+  const [preview, setPreview] = useState(() => readChoice('ach-view') === 'student')
   const view: View = state?.profile.role === 'student' || preview ? 'student' : 'instructor'
-  const [activeId, setActive] = useState(sessionStorage.getItem('ach-student') || '')
+  const [activeId, setActive] = useState(() => readChoice('ach-student') || '')
   const [filters, setFilters] = useState<Record<string, CourseScope>>(() => {
     try {
       const raw: unknown = JSON.parse(sessionStorage.getItem('ach-course-filters') || '{}')
@@ -695,7 +713,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       ) {
         // Pin the default even for tabs opened before the selection was persisted.
         const first = loaded.data.students[0].id
-        sessionStorage.setItem('ach-student', first)
+        storeChoice('ach-student', first)
         setActive(first)
       }
       setState(loaded)
@@ -757,10 +775,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
       setConflict('')
-      sessionStorage.setItem('ach-student', sid)
+      storeChoice('ach-student', sid)
       setActive(sid)
     }
-    sessionStorage.setItem('ach-view', role)
+    storeChoice('ach-view', role)
     setPreview(role === 'student')
     navigate('/')
   }
@@ -770,7 +788,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     retry?: string,
     selection?: import('./academic/types').MailTarget[],
   ) {
-    if (!state || lock.current) return false
+    if (!state || lock.current || (view === 'student' && (retry || selection))) return false
     lock.current = true
     setBusy(true)
     document.querySelectorAll('.dialogError').forEach((el) => (el.textContent = ''))
@@ -782,6 +800,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         headers: { ...profileHeaders(token), ...postHeaders },
         body: JSON.stringify({
           version: state.version,
+          ...(view === 'student' && state.profile.role === 'instructor' ? { preview: true } : {}),
           ...(selection
             ? { selection }
             : retry

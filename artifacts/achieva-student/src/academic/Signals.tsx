@@ -1,4 +1,11 @@
-import { mailLabels as labels, listMail, mailRows, emptyFilters, type MailOrder } from './mail-list'
+import {
+  mailLabels as labels,
+  listMail,
+  mailRows,
+  emptyFilters,
+  readMailList,
+  receiptCourse,
+} from './mail-list'
 import { MailSettings } from './MailSettings'
 import { MailReview, deliveryBlock } from './MailReview'
 import { MailTemplateEditor } from './MailTemplateEditor'
@@ -25,6 +32,7 @@ import {
 } from 'lucide-react'
 import { MODEL_INFO, riskPercent } from './risk'
 import { earned, RiskExplanation, SavedEstimate } from './RiskExplanation'
+import { taskQualifier } from './task-details'
 import { signalTaskLabels } from './signal-task-labels'
 import { signalId, signalLink } from './signal-link'
 import { CourseFilter } from './CourseFilter'
@@ -265,11 +273,12 @@ export function Signals() {
           task.kind,
           subject.code,
           subject.name,
+          taskLabel(task).due.match(/Ref \S+$/)?.[0],
         ].join(' '),
       )
       return [{ id, risk, who, task, subject, state, grade, search }]
     })
-  }, [data, risks, isStudent, student?.id])
+  }, [data, risks, isStudent, student?.id, taskLabel])
   const {
     student: studentFilter,
     task: taskFilter,
@@ -322,7 +331,13 @@ export function Signals() {
     sort,
     openFirst,
   )
-  const chosen = matching.find((r) => r.id === selected)
+  // A deadline can recalculate the open row outside the chosen risk band.
+  // Keep Details attached to its underlying learner and task until closed.
+  const chosen = filtered.find((r) => r.id === selected)
+  const moved = !!chosen && level.length > 0 && !level.includes(chosen.risk.level)
+  useLayoutEffect(() => {
+    if (selected && !chosen) setSelected('')
+  }, [selected, chosen])
   const shown = matching.slice(0, visible).map((r) => ({ ...r, label: personLabel(r.who) }))
   const reset = () => {
     setStatus(['Open'])
@@ -696,6 +711,12 @@ export function Signals() {
               {chosen.state} · Due {taskLabel(chosen.task).due}
               {chosen.grade && ' · Scored ' + earned(chosen.grade, chosen.task)}
             </p>
+            {moved && (
+              <p role="status" className="sgFine">
+                The updated estimate is {chosen.risk.level}. This task is now outside the selected
+                risk levels.
+              </p>
+            )}
             <div className="sgEstimate">
               <RiskLabel risk={chosen.risk} />
               <Meter risk={chosen.risk} />
@@ -803,9 +824,14 @@ export function Emails() {
     retryMail,
     risks,
   } = useWorkspace()
-  const [filters, setFilters] = useState(emptyFilters)
+  const [initial] = useState(() => readMailList(history.state?.mailList))
+  const [filters, setFilters] = useState(initial.filters)
   const update = (patch: Partial<typeof emptyFilters>) => setFilters((f) => ({ ...f, ...patch }))
-  const [order, setOrder] = useState<MailOrder>('Newest first')
+  const [order, setOrder] = useState(initial.order)
+  useLayoutEffect(() => {
+    if (view === 'instructor')
+      history.replaceState({ ...history.state, mailList: { filters, order } }, '')
+  }, [view, filters, order])
   const [selected, setSelected] = useState('')
   const [visible, showMore] = useListLimit(JSON.stringify(filters), JSON.stringify(order))
   const restricted = !!scope.ids.length || Object.values(filters).some((v) => v.length > 0)
@@ -834,6 +860,8 @@ export function Emails() {
   const scoped = mailRows(mail, students, tasks, courses, scope)
   const filtered = listMail(scoped, filters, order)
   const taskLabel = signalTaskLabels(data.tasks, data.courses)
+  const detail = (m: Mail, task?: Task) =>
+    m.status === 'sent' ? (m.snapshot?.detail ?? '') : task ? taskQualifier(task, data.tasks) : ''
   const chosen = mail.find((m) => m.id === selected)
   const chosenTask = chosen && tasks.get(chosen.taskId)
   const pastDue = chosenTask && Date.parse(chosenTask.due) <= Date.now()
@@ -869,7 +897,7 @@ export function Emails() {
           <h1>Risk emails</h1>
           <p>Review study reminders for open tasks with a high risk estimate.</p>
         </div>
-        <div className="headActions">
+        <div className="headActions mailActions">
           <button className="btn" onClick={() => setEditingTemplate(true)}>
             <FileText size={17} />
             Email template
@@ -999,7 +1027,8 @@ export function Emails() {
                             ' · ' +
                             (course?.code ?? '') +
                             ' · ' +
-                            (task?.title ?? 'Archived task')
+                            (task?.title ?? 'Archived task') +
+                            detail(m, task)
                           }
                           checked={picked.includes(m.id)}
                           disabled={
@@ -1024,8 +1053,12 @@ export function Emails() {
                       {task?.title || 'Archived task'}
                       {course && (
                         <small>
-                          {course.code} · {task?.kind}
-                          {task && ' · ' + taskLabel(task).due}
+                          {m.status === 'sent' ? receiptCourse(course) : course.code} · {task?.kind}
+                          {task &&
+                            ' · ' +
+                              (m.status === 'sent'
+                                ? dateLabel(task.due) + (m.snapshot?.detail ?? '')
+                                : taskLabel(task).due)}
                         </small>
                       )}
                     </td>
@@ -1037,7 +1070,11 @@ export function Emails() {
                       <button
                         className="sgLink"
                         aria-label={
-                          'View message for ' + m.to + ', ' + (task?.title || 'Archived task')
+                          'View message for ' +
+                          m.to +
+                          ', ' +
+                          (task?.title || 'Archived task') +
+                          detail(m, task)
                         }
                         onClick={() => setSelected(m.id)}
                       >
@@ -1103,14 +1140,16 @@ export function Emails() {
           <div className="sgDetail">
             <EmailStatus mail={chosen} task={chosenTask} />
             <p>
-              To {chosen.to} · {dateLabel(chosen.createdAt)}
+              To {chosen.to} · Created {dateLabel(chosen.createdAt)}
+              {chosen.firstAttemptAt && ' · First attempt ' + dateLabel(chosen.firstAttemptAt)}
             </p>
             {currentRisk && chosen.status !== 'sent' && chosen.status !== 'queued' && (
               <div className="mailWhy">
                 <strong>Why this reminder?</strong>
                 <p>
                   Achieva currently estimates a {percent(currentRisk)} chance of scoring below 70%
-                  on {chosenTask?.title}. The reminder threshold is 60%.
+                  on {chosenTask?.title}
+                  {detail(chosen, chosenTask)}. The reminder threshold is 60%.
                 </p>
                 <p className="sgFine">
                   {currentRisk.priorCount < 3 ? 'Limited grade history. ' : ''}This estimate uses
@@ -1125,8 +1164,8 @@ export function Emails() {
             {chosen.status === 'preview' && <p className="sgFine">No email has been sent.</p>}
             {waiting && !pastDue && !chosen.retryBlocked && (
               <p role="status">
-                This reminder exceeded the eight-message limit. It has never been sent. Review it
-                here before its deadline.
+                Review the recipient and task before sending. A changed address or the eight-message
+                limit can put a reminder on hold.
                 {!enabled && !exclusion && ' Enable email in Delivery settings to send it.'}
               </p>
             )}
@@ -1136,6 +1175,7 @@ export function Emails() {
             {outside && chosen.status !== 'sent' && (
               <p>This course is outside the delivery settings.</p>
             )}
+            {chosen.retryBlocked && chosen.failureReason && <p>{chosen.failureReason}</p>}
             {chosen.error && (
               <p role={chosen.status === 'failed' ? 'alert' : 'status'}>{chosen.error}</p>
             )}

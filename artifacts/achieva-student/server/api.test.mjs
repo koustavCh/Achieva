@@ -746,7 +746,8 @@ test('aged overflow waits for review and gets a full retry window starting at it
   for (const entry of waiting) {
     state = await send(entry)
     assert.equal(find(entry).status, 'failed')
-    assert.equal(find(entry).createdAt, new Date(now).toISOString())
+    assert.equal(find(entry).createdAt, createdAt)
+    assert.equal(find(entry).firstAttemptAt, new Date(now).toISOString())
     assert.equal(find(entry).fromWaiting, undefined)
   }
   succeed()
@@ -786,7 +787,8 @@ test('only a known V6 batch overflow can be reclaimed after 23 hours', async (t)
   const [claim] = reconcile(data, [old], true, old.id, now)
   assert.equal(claim.status, 'queued')
   assert.equal(claim.id, old.id)
-  assert.equal(claim.createdAt, new Date(now).toISOString())
+  assert.equal(claim.createdAt, preview.createdAt)
+  assert.equal(claim.firstAttemptAt, new Date(now).toISOString())
   assert.equal(claim.error, undefined)
   t.mock.method(Date, 'now', () => now + 1000)
   await deliver(claim, env)
@@ -1168,6 +1170,13 @@ test('failed reminders with a different template cannot reuse an old delivery ke
   assert.equal(state.mail[0].body, original.body)
   await retry(state, 422)
   assert.equal(provider.length, 1)
+  assert.ok(original.error)
+  assert.equal((await call()).mail[0].failureReason, original.error)
+  delete state.data.mailTemplate
+  state = await put(state)
+  assert.equal(state.mail[0].error, original.error)
+  assert.equal(state.mail[0].retryBlocked, undefined)
+  assert.equal(state.mail[0].failureReason, undefined)
 })
 
 // Two sections with the same course code, task title and students. Identifying
@@ -1416,4 +1425,118 @@ test('a retry reservation crossing 23 hours stops before the provider', async (t
   assert.equal(claim.status, 'failed')
   assert.match(claim.error, /retry window/)
   assert.equal(provider.length, 0)
+})
+
+test('address round trip preserves the failed key and retry deadline and never auto-submits', async (t) => {
+  const { call, put, provider, fail, succeed, retry } = harness(t, true)
+  let now = Date.parse('2030-03-01T10:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const data = fixture()
+  data.emailEnabled = data.students[0].emailOptIn = true
+  fail()
+  let state = await put({ ...(await call()), data })
+  const failed = state.mail[0]
+  assert.equal(failed.status, 'failed')
+  succeed()
+  now += 24 * 3600000
+  for (const email of ['changed@fixture.school', 'next@fixture.school', failed.to]) {
+    Object.assign(state.data.students[0], { email, emailOptIn: false })
+    state = await put(state)
+    state.data.students[0].emailOptIn = true
+    state = await put(state)
+    assert.equal(state.mail.length, 1)
+    assert.equal(state.mail[0].status, email === failed.to ? 'failed' : 'waiting')
+    assert.equal(provider.length, 1)
+  }
+  assert.equal(state.mail[0].id, failed.id)
+  assert.equal(state.mail[0].createdAt, failed.createdAt)
+  await retry(state, 422)
+  assert.equal(provider.length, 1)
+})
+
+test('an address correction keeps waiting reminders under explicit review', () => {
+  const data = fixture()
+  data.emailEnabled = data.students[0].emailOptIn = true
+  let mail = reconcile(data, [], false)
+  mail[0].status = 'waiting'
+  for (const email of ['changed@fixture.school', 'person@fixture.school']) {
+    data.students[0].email = email
+    mail = reconcile(data, mail, true)
+    assert.equal(mail[0].status, 'waiting')
+  }
+  assert.equal(reconcile(data, mail, true, mail[0].id)[0].status, 'queued')
+})
+
+test('instructor preview saves records without sending pending reminders', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const data = fixture()
+  data.students.push({ ...data.students[0], id: 'second', email: 'second@fixture.school' })
+  data.emailEnabled = data.students[0].emailOptIn = true
+  data.mailTemplate = { style: 'plan', note: 'Read chapter 2.' }
+  let state = await put({ ...(await call()), data })
+  assert.equal(provider.length, 0)
+  state = await call('PUT', {
+    version: state.version,
+    preview: true,
+    changes: { fields: { emailEnabled: true, preferences: { 'second:target': '12' } }, grades: [] },
+  })
+  assert.equal(state.mail[0].status, 'preview')
+  assert.equal((await call()).data.preferences['second:target'], '12')
+  await call(
+    'POST',
+    { version: state.version, preview: true, id: state.mail[0].id },
+    'a',
+    422,
+    '/api/retry',
+  )
+  assert.equal(provider.length, 0)
+  state.data.grades[0].points = 1
+  state = await put(state)
+  assert.equal(provider.length, 1)
+  assert.equal(state.mail[0].status, 'sent')
+})
+
+test('clock-driven previews retain the first High deadline across reads and personal saves', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const hour = 3600000
+  const start = Date.parse('2030-03-01T10:00:00Z')
+  let now = start - 1
+  t.mock.method(Date, 'now', () => now)
+  const d = fixture()
+  d.tasks[0].due = new Date(start).toISOString()
+  d.tasks.push({ ...d.tasks[0], id: 'later', due: new Date(start + 24 * hour).toISOString() })
+  d.grades.push({ ...d.grades[0], taskId: 'later' })
+  const saved = await put({ ...(await call()), data: d })
+  assert.equal(saved.mail.length, 0)
+  now += hour
+  const first = await call()
+  assert.equal(Date.parse(first.mail[0].createdAt), start)
+  now += 24 * hour
+  const next = await call()
+  assert.equal(next.version, saved.version)
+  assert.equal(next.mail[0].createdAt, first.mail[0].createdAt)
+  assert.equal((await put(next)).mail[0].createdAt, first.mail[0].createdAt)
+  assert.equal(provider.length, 0)
+})
+
+test('matching tasks have distinct messages and original details survive editing and archive', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const data = fixture()
+  data.emailEnabled = data.students[0].emailOptIn = true
+  data.tasks.push(
+    { ...data.tasks[1], id: 'twin' },
+    { ...data.tasks[1], id: 'other', maxPoints: 60 },
+  )
+  let state = await put({ ...(await call()), data })
+  assert.equal(provider.length, 3)
+  assert.equal(new Set(state.mail.map((m) => m.body)).size, 3)
+  for (const m of state.mail)
+    assert.ok(m.body.includes(m.taskId === 'other' ? '60 pts' : 'Ref ' + m.taskId))
+  const original = structuredClone(state.mail)
+  state.data.tasks[1].title = 'Revised'
+  state.data.courses[0].code = 'New'
+  state = await put(state)
+  state.data.courses[0].archived = true
+  state = await put(state)
+  assert.deepEqual((await call()).mail, original)
 })

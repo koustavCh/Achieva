@@ -140,7 +140,11 @@ function estimate(studentId: string, task: Task, h: History, nearby: number): Ri
 
 /** Course grades use only earlier eligible deadlines. The workload window
  * includes other open assigned tasks across courses, never the target itself. */
-export function calculateRisks(data: Data, now = Date.now()): Risk[] {
+export function calculateRisks(
+  data: Data,
+  now = Date.now(),
+  highSince?: Map<Risk, number>,
+): Risk[] {
   // Archived sections retain grades, but their deadlines cannot create
   // new signals or increase the workload estimate for active sections.
   const archived = new Set((data.courses ?? []).filter((c) => c.archived).map((c) => c.id))
@@ -162,6 +166,11 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
       .filter(({ task }) => isAssigned(student, task))
       .map((t) => ({ ...t, open: Number(!grades?.has(t.task.id) && !done.has(t.task.id)) }))
     const history = new Map<string, History>()
+    // Only the server requests the start of each uninterrupted High run.
+    // Group simultaneous grades before evaluating them. Memoize each
+    // course, task type and load combination across later target tasks.
+    const deadlines = new Map<string, History[]>()
+    const starts = new Map<string, { count: number; since?: number }>()
     let left = 0,
       right = 0,
       graded = 0,
@@ -182,8 +191,28 @@ export function calculateRisks(data: Data, now = Date.now()): Risk[] {
         const h = history.get(past.courseId) ?? { ...EMPTY }
         record(h, when, clip(rawScore({ points }, past), 0, 100))
         history.set(past.courseId, h)
+        if (highSince) {
+          const groups = deadlines.get(past.courseId) ?? []
+          if (groups.at(-1)?.lastTime === when) groups.pop()
+          groups.push({ ...h })
+          deadlines.set(past.courseId, groups)
+        }
       }
-      risks.push(estimate(student.id, task, history.get(task.courseId) ?? EMPTY, openCount - open))
+      const risk = estimate(student.id, task, history.get(task.courseId) ?? EMPTY, openCount - open)
+      risks.push(risk)
+      if (highSince && risk.level === 'High' && open) {
+        const groups = deadlines.get(task.courseId) ?? []
+        const load = risk.factors.load
+        const key = JSON.stringify([task.courseId, task.kind, load])
+        const run = starts.get(key) ?? { count: 0, since: undefined }
+        while (run.count < groups.length) {
+          const prev = groups[run.count++]
+          if (estimate(student.id, task, prev, load).level === 'High') run.since ??= prev.lastTime
+          else run.since = undefined
+        }
+        starts.set(key, run)
+        if (run.since !== undefined) highSince.set(risk, run.since)
+      }
     }
   }
   return risks

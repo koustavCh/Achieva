@@ -28,7 +28,10 @@ export function deliveryCounts(students: Student[]) {
 
 // A reminder waiting for its first attempt has no provider retry window yet.
 export function retryExpired(mail: Mail, now: number) {
-  return mail.status === 'failed' && !(now - Date.parse(mail.createdAt) < 23 * 3_600_000)
+  return (
+    mail.status === 'failed' &&
+    !(now - Date.parse(mail.firstAttemptAt ?? mail.createdAt) < 23 * 3_600_000)
+  )
 }
 
 // calculateRisks already limits its output to assigned work in active courses.

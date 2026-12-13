@@ -1,6 +1,14 @@
 import { matchesMessage, type CourseScope } from './course-scope.ts'
 import { searchKey } from './student-identity.ts'
-import { localInput, type Course, type Mail, type Student, type Task } from './types.ts'
+import {
+  dateLabel,
+  kinds,
+  localInput,
+  type Course,
+  type Mail,
+  type Student,
+  type Task,
+} from './types.ts'
 
 export const mailLabels = {
   preview: 'Preview',
@@ -29,7 +37,54 @@ export const mailPresets = {
 } as const
 export type MailLevel = { field: keyof typeof mailFields; direction: 'asc' | 'desc' }
 export type MailOrder = keyof typeof mailPresets | MailLevel[]
-export type MailRow = { m: Mail; who?: Student; task?: Task; course?: Course }
+export type MailRow = {
+  m: Mail
+  who?: Student
+  task?: Task
+  course?: Pick<Course, 'code' | 'name' | 'section' | 'semester' | 'year'>
+}
+
+export function receiptCourse(course: NonNullable<MailRow['course']>) {
+  return [
+    course.code,
+    course.section && 'Section ' + course.section,
+    course.semester && course.year && course.semester + ' ' + course.year,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+// Before the snapshot field existed, the v11 plain-text message itself
+// recorded the exact section, assessment, type and UTC deadline.
+function historicalContext(m: Mail, current?: Task) {
+  if (m.status !== 'sent') return
+  if (m.snapshot) return m.snapshot
+  const lines = m.body?.split('\n')
+  if (!lines || lines[0] !== 'Here’s a study reminder for this task.') return
+  const [code, name, ...section] = (lines[2] || '').split(' · ')
+  const term = /^(Winter|Spring|Summer|Fall) (\d{4})$/.exec(section.at(-1) ?? '')
+  if (term) section.pop()
+  const item = /^(.+) \(([^)]+)\)$/.exec(lines[3] || '')
+  const time = Date.parse((lines[4] || '').replace(/^Due /, ''))
+  const kind = kinds.find((k) => k === item?.[2])
+  if (!code || !name || !item || !kind || !Number.isFinite(time)) return
+  return {
+    course: {
+      code,
+      name,
+      section: section.join(' · ').replace(/^Section /, ''),
+      ...(term ? { semester: term[1], year: Number(term[2]) } : {}),
+    },
+    task: {
+      id: m.taskId,
+      courseId: current?.courseId ?? '',
+      title: item[1],
+      kind,
+      due: new Date(time).toISOString(),
+      maxPoints: current?.maxPoints ?? 0,
+    },
+  }
+}
 export const emptyFilters = {
   query: '',
   students: [] as string[],
@@ -57,10 +112,13 @@ export function mailRows(
   scope: CourseScope,
 ) {
   return mail.flatMap((m) => {
-    const who = students.get(m.studentId),
-      task = tasks.get(m.taskId)
+    const who = students.get(m.studentId)
+    const current = tasks.get(m.taskId)
+    const historic = historicalContext(m, current)
+    const task = historic?.task ?? current
     if (!matchesMessage(scope, who, task)) return []
-    return [{ m, who, task, course: task && courses.get(task.courseId) }]
+    const course = historic?.course ?? (task && courses.get(task.courseId))
+    return [{ m, who, task, course }]
   })
 }
 export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder) {
@@ -83,7 +141,20 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
     return (
       !search ||
       searchKey(
-        [who?.name, m.to, task?.title, task?.kind, course?.code, course?.name, m.subject].join(' '),
+        [
+          who?.name,
+          m.to,
+          task?.title,
+          task?.kind,
+          course?.code,
+          course?.name,
+          m.subject,
+          m.snapshot?.detail,
+          course && receiptCourse(course),
+          task && dateLabel(task.due),
+          task?.due,
+          m.status === 'sent' ? m.body?.split('\n')[4] : undefined,
+        ].join(' '),
       ).includes(search)
     )
   })
@@ -105,4 +176,45 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
     }
     return a.m.id.localeCompare(b.m.id)
   })
+}
+
+// Only restore list preferences. A recipient selection or send confirmation
+// always belongs to a fresh review of the current workspace version.
+export function readMailList(value: unknown): { filters: MailFilters; order: MailOrder } {
+  const stored = value as { filters?: Partial<MailFilters>; order?: MailOrder } | null
+  const f = stored?.filters
+  const strings = (ids: unknown) =>
+    Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? [...new Set<string>(ids)] : []
+  const date = (d?: string) =>
+    typeof d === 'string' &&
+    /^\d{4}-\d\d-\d\d$/.test(d) &&
+    Number.isFinite(Date.parse(d)) &&
+    new Date(d).toISOString().startsWith(d)
+      ? d
+      : ''
+  const filters = {
+    query: typeof f?.query === 'string' ? f.query : '',
+    students: strings(f?.students),
+    tasks: strings(f?.tasks),
+    statuses: strings(f?.statuses).filter((s) => Object.values<string>(mailLabels).includes(s)),
+    from: date(f?.from),
+    through: date(f?.through),
+  }
+  if (filters.through && filters.from > filters.through) filters.from = filters.through = ''
+  const order = stored?.order
+  if (typeof order === 'string' && Object.hasOwn(mailPresets, order)) return { filters, order }
+  if (
+    Array.isArray(order) &&
+    order.length &&
+    order.length <= Object.keys(mailFields).length &&
+    order.every(
+      (level) =>
+        typeof level?.field === 'string' &&
+        Object.hasOwn(mailFields, level.field) &&
+        (level.direction === 'asc' || level.direction === 'desc'),
+    ) &&
+    new Set(order.map((l) => l.field)).size === order.length
+  )
+    return { filters, order: order.map(({ field, direction }) => ({ field, direction })) }
+  return { filters, order: 'Newest first' }
 }

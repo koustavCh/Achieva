@@ -105,8 +105,15 @@ export type Mail = {
   body: string
   status: 'preview' | 'waiting' | 'sent' | 'failed' | 'queued'
   createdAt: string
+  firstAttemptAt?: string
+  snapshot?: {
+    task: Task
+    course: Pick<Course, 'id' | 'code' | 'name' | 'section' | 'semester' | 'year'>
+    detail?: string
+  }
   error?: string
   retryBlocked?: boolean
+  failureReason?: string
 }
 export type MailTarget = Pick<Mail, 'studentId' | 'taskId'> & { status: 'preview' | 'waiting' }
 export type Profile = { role: View; studentId: string; expiresAt: number }

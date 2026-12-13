@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { emptyFilters, listMail, mailPresets, mailRows } from './mail-list.ts'
+import { emptyFilters, listMail, mailPresets, mailRows, readMailList } from './mail-list.ts'
 
 const index = (items) => new Map(items.map((item) => [item.id, item]))
 const students = index([
@@ -130,4 +130,45 @@ test('advanced levels break ties in priority order and keep records with missing
   assert.equal(ids({}, [desc('due')], history), 'badcfeg')
   assert.equal(ids({}, [asc('due')], history), 'efdcbag')
   assert.equal(ids({ query: 'former@example.org' }, 'Student A–Z', history), 'g')
+})
+
+test('legacy accepted messages display original details even when the course is archived', () => {
+  const m = {
+    ...messages[0],
+    body: 'Here’s a study reminder for this task.\n\nCS 90 · Earlier title · Section B · Fall 2026\nOld title (Quiz)\nDue Thu, 17 Dec 2026 17:00:00 UTC\n\nReview notes.',
+  }
+  const [r] = mailRows([m], students, new Map(), new Map(), { ids: [], match: 'any' })
+  assert.equal(r.task.title, 'Old title')
+  assert.equal(r.task.due, '2026-12-17T17:00:00.000Z')
+  assert.equal(r.course.code, 'CS 90')
+  for (const query of ['Earlier title', 'Section B', 'Fall 2026', '2026-12-17', '17 Dec 2026'])
+    assert.equal(ids({ query }, 'Newest first', [r]), m.id)
+})
+
+test('email history restores only filters and valid ordering, never pending send actions', () => {
+  const filters = {
+    ...emptyFilters,
+    query: 'sample',
+    tasks: ['q2'],
+    students: ['one'],
+    from: '2026-09-10',
+    statuses: ['Accepted'],
+  }
+  const order = [
+    { field: 'status', direction: 'asc' },
+    { field: 'due', direction: 'desc' },
+  ]
+  assert.deepEqual(readMailList({ filters, order, checked: ['one'], review: true }), {
+    filters,
+    order,
+  })
+  for (const value of [
+    null,
+    {},
+    { filters: { query: 5, from: '2026-02-30', students: [null], statuses: ['sent'] } },
+    { order: [null] },
+    { order: [...order, ...order] },
+    { order: 'constructor' },
+  ])
+    assert.deepEqual(readMailList(value), { filters: emptyFilters, order: 'Newest first' })
 })
