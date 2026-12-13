@@ -31,6 +31,12 @@ export function deliveryCounts(students: Student[], courses: Pick<Course, 'id' |
   }
 }
 
+// A retry gets a fresh reservation without extending its original retry window.
+// Older outbox entries may predate the separate reservation timestamp.
+export function reservationExpiresAt(mail: Mail) {
+  return (mail.reservedAt ?? Date.parse(mail.firstAttemptAt ?? mail.createdAt)) + 90_000
+}
+
 // A reminder waiting for its first attempt has no provider retry window yet.
 export function retryExpired(mail: Mail, now: number) {
   return (

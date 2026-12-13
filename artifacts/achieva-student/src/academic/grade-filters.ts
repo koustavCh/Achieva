@@ -3,6 +3,7 @@ import { includesCourse, focusedCourse, matchesStudent, type CourseScope } from 
 import { isAssigned, rawScore, type Data, type Grade, type Student, type Task } from './types.ts'
 import { signalTaskLabels } from './signal-task-labels.ts'
 import { searchKey } from './student-identity.ts'
+import { matchesTaskReference } from './task-details.ts'
 
 export const grading = ['Graded', 'Ungraded'] as const
 export const deadlines = ['Upcoming', 'Due today', 'Past due'] as const
@@ -97,17 +98,21 @@ export function gradeRows(
   search: string,
   statuses: GradeStatus[],
   now: number,
+  allTasks: readonly Task[] = tasks,
 ) {
   const needle = searchKey(search)
   const marks = grading.filter((label) => statuses.includes(label))
   const dates = deadlines.filter((label) => statuses.includes(label))
   return tasks.flatMap((t) => {
     if (dates.length && !dates.includes(deadline(Date.parse(t.due), now))) return []
+    const byReference = matchesTaskReference(t, allTasks, needle)
     return students
       .filter(
         (s) =>
           isAssigned(s, t) &&
-          (!needle || searchKey([t.title, t.kind, s.name, s.email].join(' ')).includes(needle)),
+          (!needle ||
+            byReference ||
+            searchKey([t.title, t.kind, s.name, s.email].join(' ')).includes(needle)),
       )
       .flatMap((s) => {
         const key = gradeKey({ studentId: s.id, taskId: t.id })

@@ -45,6 +45,9 @@ export type MailRow = {
   course?: Pick<Course, 'code' | 'name' | 'section' | 'semester' | 'year'>
   dueLabel?: string
   currentTitle?: string
+  currentTerms?: string
+  // Empty for historical attempts with no qualifier. Undefined for current tasks.
+  historicalDetail?: string
 }
 
 export function receiptCourse(course: NonNullable<MailRow['course']>) {
@@ -60,18 +63,19 @@ export function receiptCourse(course: NonNullable<MailRow['course']>) {
 // Before the snapshot field existed, the v11 plain-text message itself
 // recorded the exact section, assessment, type and UTC deadline.
 function historicalContext(m: Mail, current?: Task) {
-  if (m.status !== 'sent') return
+  if (m.status !== 'sent' && m.status !== 'failed') return
   if (m.snapshot) return m.snapshot
   const lines = m.body?.split('\n')
   if (!lines || lines[0] !== 'Here’s a study reminder for this task.') return
   const [code, name, ...section] = (lines[2] || '').split(' · ')
   const term = /^(Winter|Spring|Summer|Fall) (\d{4})$/.exec(section.at(-1) ?? '')
   if (term) section.pop()
-  const item = /^(.+) \(([^)]+)\)$/.exec(lines[3] || '')
+  const item = /^(.+) \(([^)]+)\)( · .+)?$/.exec(lines[3] || '')
   const time = Date.parse((lines[4] || '').replace(/^Due /, ''))
   const kind = kinds.find((k) => k === item?.[2])
   if (!code || !name || !item || !kind || !Number.isFinite(time)) return
   return {
+    detail: item[3] ?? '',
     course: {
       code,
       name,
@@ -123,11 +127,32 @@ export function mailRows(
     const task = historic?.task ?? current
     if (!matchesMessage(scope, who, task)) return []
     const course = historic?.course ?? (task && courses.get(task.courseId))
+    const historicalDetail = historic || m.status === 'sent' ? (historic?.detail ?? '') : undefined
     const dueLabel =
       task &&
-      (m.status === 'sent' ? dateLabel(task.due) + (m.snapshot?.detail ?? '') : label(task).due)
-    const currentTitle = current && current.courseId === task?.courseId ? current.title : undefined
-    return [{ m, who, task, course, dueLabel, currentTitle }]
+      (historicalDetail !== undefined ? dateLabel(task.due) + historicalDetail : label(task).due)
+    // An unresolved attempt can still be found from the current course and task.
+    // The attempt itself keeps the names, deadline and reference it was sent with.
+    const updated = current && current.courseId === task?.courseId ? current : undefined
+    const currentCourse = updated && courses.get(updated.courseId)
+    const currentTerms =
+      m.status === 'failed' && updated
+        ? [updated.title, currentCourse && receiptCourse(currentCourse), currentCourse?.name].join(
+            ' ',
+          )
+        : undefined
+    return [
+      {
+        m,
+        who,
+        task,
+        course,
+        dueLabel,
+        currentTitle: updated?.title,
+        currentTerms,
+        historicalDetail,
+      },
+    ]
   })
 }
 
@@ -149,23 +174,26 @@ export function mailTaskOptions(rows: MailRow[], oldTitles?: Record<string, stri
     const prior = group.primary.m
     const newer =
       m.createdAt > prior.createdAt || (m.createdAt === prior.createdAt && m.id > prior.id)
-    // Prefer a current reminder over an older receipt, regardless of list order.
-    if ((prior.status === 'sent') !== (m.status === 'sent') ? prior.status === 'sent' : newer)
-      group.primary = row
+    // Live reminders take precedence over previous attempts, regardless of order.
+    const history = row.historicalDetail !== undefined
+    const priorHistory = group.primary.historicalDetail !== undefined
+    if (history !== priorHistory ? priorHistory : newer) group.primary = row
     for (const title of [task.title, currentTitle]) {
       if (title) group.titles.set(searchKey(title), title)
     }
+    if (row.currentTerms) group.terms.add(row.currentTerms)
     group.terms.add([course?.name, course && receiptCourse(course), task.kind, dueLabel].join(' '))
   }
   return Array.from(groups, ([id, { primary, titles, terms }]) => {
-    const { m, course, dueLabel } = primary
+    const { course, dueLabel } = primary
     const task = primary.task!
     const name = task.title
     if (primary.currentTitle) {
       for (const title of oldTitles?.[id] ?? []) titles.set(searchKey(title), title)
     }
     titles.delete(searchKey(name))
-    const code = course && (m.status === 'sent' ? receiptCourse(course) : course.code)
+    const code =
+      course && (primary.historicalDetail !== undefined ? receiptCourse(course) : course.code)
     const otherNames = titles.size
       ? 'Also recorded as ' + [...titles.values()].sort().join(', ')
       : ''
@@ -183,7 +211,7 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
   const students = new Set(filters.students),
     tasks = new Set(filters.tasks),
     statuses = new Set(filters.statuses)
-  const filtered = rows.filter(({ m, who, task, course, dueLabel }) => {
+  const filtered = rows.filter(({ m, who, task, course, dueLabel, currentTerms }) => {
     if (
       (students.size && !students.has(m.studentId)) ||
       (tasks.size && !tasks.has(m.taskId)) ||
@@ -211,7 +239,8 @@ export function listMail(rows: MailRow[], filters: MailFilters, order: MailOrder
           task && dateLabel(task.due),
           task?.due,
           dueLabel,
-          m.status === 'sent' ? m.body?.split('\n')[4] : undefined,
+          currentTerms,
+          m.status === 'sent' || m.status === 'failed' ? m.body?.split('\n')[4] : undefined,
         ].join(' '),
       ).includes(search)
     )

@@ -13,8 +13,21 @@ type StoredReply = {
   body: string
   created_at: number
   sent_at: number | null
+  retry_blocked: number
 }
 const retryWindow = 23 * 3600_000
+// Old imports can contain multiple keys for one reply. Use the same check
+// when displaying an attempt and immediately before dispatch. Anchor the
+// cutoff to the reservation so a conflict cannot age out during a retry.
+const normalizedBody = (column: string) =>
+  `trim(replace(replace(${column}, char(13)||char(10), char(10)), char(13), char(10)), char(9)||char(10)||' ')`
+const retryConflict = `CASE WHEN r.sent_at IS NULL THEN EXISTS (
+  SELECT 1 FROM inbox_replies AS other
+  WHERE other.owner_id=r.owner_id AND other.mailbox=r.mailbox AND other.message_id=r.message_id
+    AND other.request_id<>r.request_id AND other.recipient=r.recipient COLLATE NOCASE
+    AND (other.sent_at IS NULL OR other.sent_at>r.created_at-${retryWindow})
+    AND ${normalizedBody('other.body')}=${normalizedBody('r.body')}
+) ELSE 0 END AS retry_blocked`
 const uuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
 const reply = (r: StoredReply): InboxReply => ({
@@ -81,7 +94,9 @@ async function detail(box: Mailbox, key: string, id: string) {
       .first(),
     db
       .prepare(
-        'SELECT request_id, recipient, body, created_at, sent_at FROM inbox_replies WHERE owner_id=? AND mailbox=? AND message_id=? ORDER BY COALESCE(sent_at, created_at)',
+        `SELECT request_id, recipient, body, created_at, sent_at, ${retryConflict}
+         FROM inbox_replies AS r WHERE owner_id=? AND mailbox=? AND message_id=?
+         ORDER BY COALESCE(sent_at, created_at)`,
       )
       .bind(owner, address, id)
       .all(),
@@ -95,6 +110,7 @@ async function detail(box: Mailbox, key: string, id: string) {
       to: r.recipient,
       body: r.body,
       createdAt: new Date(r.created_at).toISOString(),
+      ...(r.retry_blocked ? { retryBlocked: true } : {}),
       retryUntil: new Date(r.created_at + retryWindow).toISOString(),
     }))
   return {
@@ -171,7 +187,10 @@ async function send(
   const { db, owner, address } = box
   const find = async () =>
     (await db
-      .prepare('SELECT * FROM inbox_replies WHERE owner_id=? AND mailbox=? AND request_id=?')
+      .prepare(
+        `SELECT r.*, ${retryConflict} FROM inbox_replies AS r
+         WHERE owner_id=? AND mailbox=? AND request_id=?`,
+      )
       .bind(owner, address, requestId)
       .first()) as StoredReply | null
   const check = (row: StoredReply) => {
@@ -180,7 +199,12 @@ async function send(
         'This request already belongs to another reply. Open the message again.',
         409,
       )
-    if (!row.sent_at && Date.now() - row.created_at >= retryWindow)
+    if (row.retry_blocked)
+      throw new Problem(
+        'Another matching reply is on record. Check the provider log before following up.',
+        409,
+      )
+    if (row.sent_at === null && Date.now() - row.created_at >= retryWindow)
       throw new Problem(
         'The safe retry period ended. Check the provider log before sending any follow-up.',
         409,
@@ -189,7 +213,7 @@ async function send(
   const existing = await find()
   if (existing) {
     check(existing)
-    if (existing.sent_at) return reply(existing)
+    if (existing.sent_at !== null) return reply(existing)
   }
   // Re-read server-side. Client fields can confirm a destination, never set it.
   const message = await getInbound(key, address, id)
@@ -210,7 +234,7 @@ async function send(
         SELECT 1 FROM inbox_replies
          WHERE owner_id=? AND mailbox=? AND message_id=?
            AND recipient=? COLLATE NOCASE
-           AND replace(body, char(13)||char(10), char(10))=?
+           AND ${normalizedBody('body')}=?
            AND (sent_at IS NULL OR sent_at>?)
        )`,
       )
@@ -226,7 +250,7 @@ async function send(
         address,
         id,
         to,
-        body.trim().replace(/\r\n/g, '\n'),
+        body.trim().replace(/\r\n?/g, '\n'),
         now - retryWindow,
       )
       .run()
@@ -238,7 +262,7 @@ async function send(
       409,
     )
   check(reserved)
-  if (reserved.sent_at) return reply(reserved)
+  if (reserved.sent_at !== null) return reply(reserved)
   // One durable reservation and one provider idempotency key per reviewed
   // draft. Ambiguous failures are safe to retry inside the provider window.
   const receipt = await dispatch(env, message, reserved)

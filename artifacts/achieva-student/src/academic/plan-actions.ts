@@ -80,6 +80,20 @@ export function saveReminder(d: Data, reminder: Reminder) {
   )
 }
 
+// A missing task parameter is a deliberate blank editor. A supplied task must
+// identify exactly one active assignment for the current learner.
+export function editorTask(
+  data: Pick<Data, 'tasks' | 'courses'>,
+  student: Student,
+  ids: string[],
+): Task | null | undefined {
+  if (!ids.length) return undefined
+  if (ids.length !== 1 || !ids[0].trim()) return null
+  const task = data.tasks.find((t) => t.id === ids[0])
+  if (!task || !isAssigned(student, task)) return null
+  return data.courses.some((c) => c.id === task.courseId && !c.archived) ? task : null
+}
+
 export function assignedTasks(data: Data, student: Student) {
   return new Map(data.tasks.filter((t) => isAssigned(student, t)).map((t) => [t.id, t]))
 }

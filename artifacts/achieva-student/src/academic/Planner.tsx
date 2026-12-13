@@ -39,6 +39,7 @@ import {
 import {
   alertsFor,
   assignedTasks,
+  editorTask,
   gradedIds,
   linkedId,
   linkedReminder,
@@ -413,21 +414,31 @@ type EventRow = {
 
 function useEditor(type: Editor['type'], student: Student) {
   const { data } = useWorkspace()
-  const [editor, setEditor] = useState<Editor | null>(null)
+  const [editor, changeEditor] = useState<Editor | null>(null)
+  const [invalidLink, setInvalidLink] = useState(false)
+  function setEditor(value: Editor | null) {
+    setInvalidLink(false)
+    changeEditor(value)
+  }
   const query = window.location.search
   useEffect(() => {
     const params = new URLSearchParams(query)
     if (params.get('new') !== '1') return
     // Consume the deep link once without discarding the selected day on save.
     window.history.replaceState(window.history.state, '', window.location.pathname)
-    const task = data.tasks.find((t) => t.id === params.get('task') && isAssigned(student, t))
+    const task = editorTask(data, student, params.getAll('task'))
+    if (task === null) {
+      changeEditor(null)
+      setInvalidLink(true)
+      return
+    }
     if (type === 'reminder' || data.courses.some((c) => student.courseIds.includes(c.id)))
       setEditor({ type, task })
   }, [query, student.id, type])
   function dismiss() {
     setEditor(null)
   }
-  return { editor, setEditor, dismiss }
+  return { editor, setEditor, dismiss, invalidLink }
 }
 
 export function Planner() {
@@ -441,7 +452,7 @@ export function Planner() {
 function PlanPage({ student }: { student: Student }) {
   const { data, scope, save, busy, navigate } = useWorkspace()
   const now = useClock()
-  const { editor, setEditor, dismiss } = useEditor('plan', student)
+  const { editor, setEditor, dismiss, invalidLink } = useEditor('plan', student)
   const assigned = assignedTasks(data, student)
   const taskLabel = useTaskLabels(data)
   const studentPlans = data.plans.filter(
@@ -536,15 +547,16 @@ function PlanPage({ student }: { student: Student }) {
       })
     if (showClasses)
       for (const entry of sampleEvents) {
-        if (!code(entry.courseId) || entry.kind === 'Student advising') continue
+        const course = visible.find((c) => c.id === entry.courseId)
+        if (!course || entry.kind === 'Student advising') continue
         const start = Date.parse(localDay(days[entry.day]) + 'T' + entry.start)
         const finish = Date.parse(localDay(days[entry.day]) + 'T' + entry.end)
         events.push({
           key: 'c' + entry.id,
           start,
           label: 'Class',
-          title: code(entry.courseId) + ' · ' + entry.kind,
-          info: entry.room + ' · Ends ' + timeText(new Date(finish)),
+          title: course.code + ' · ' + entry.kind,
+          info: (course.room?.trim() || entry.room) + ' · Ends ' + timeText(new Date(finish)),
         })
       }
   }
@@ -575,6 +587,12 @@ function PlanPage({ student }: { student: Student }) {
           </button>
         </div>
       </div>
+      {invalidLink && (
+        <p role="alert" className="study-link-warning">
+          This link doesn’t identify an available task. No plan was created.
+          {courses.length > 0 && ' Choose Add study plan to select a current task.'}
+        </p>
+      )}
       {!courses.length ? (
         <Empty
           title="No courses yet"
@@ -817,7 +835,7 @@ function AlertPage({ student }: { student: Student }) {
   const { data, risks, busy, save, navigate, scope } = useWorkspace()
   const sid = student.id
   const [filter, setFilter] = useState('All')
-  const { editor, setEditor, dismiss } = useEditor('reminder', student)
+  const { editor, setEditor, dismiss, invalidLink } = useEditor('reminder', student)
   const now = useClock()
   const taskLabel = useTaskLabels(data)
   const items = alertsFor(data, sid, risks, now).filter(
@@ -842,6 +860,12 @@ function AlertPage({ student }: { student: Student }) {
           </button>
         </div>
       </div>
+      {invalidLink && (
+        <p role="alert" className="study-link-warning">
+          This link doesn’t identify an available task. No alert was created. Choose Add alert to
+          select a current task or create a personal reminder.
+        </p>
+      )}
       <section className="panel study-inbox">
         <div className="study-header">
           <div className="study-switch">

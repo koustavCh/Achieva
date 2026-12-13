@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   alertsFor,
   assignedTasks,
+  editorTask,
   linkedId,
   linkedReminder,
   removePlans,
@@ -208,4 +209,35 @@ test('the planner, custom alerts, risk warnings and deadline checks respect enro
   d.completed.s = []
   d.grades.push({ studentId: 's', taskId: 'current', points: 92 })
   assert.equal(unreadAlerts(d, 's', risks, noon), 0)
+})
+
+test('plan and alert shortcuts distinguish a blank form from an invalid or unassigned task', () => {
+  const task = { id: 'quiz', courseId: 'math', due: time(0) }
+  const data = {
+    courses: [{ id: 'math' }, { id: 'bio' }, { id: 'art', archived: true }],
+    tasks: [
+      task,
+      { ...task, id: 'early', due: time(-1) },
+      { ...task, id: 'other', courseId: 'bio' },
+      { ...task, id: 'archived', courseId: 'art' },
+      { ...task, id: 'gone', courseId: 'old' },
+    ],
+  }
+  const student = { courseIds: ['math', 'art', 'old'], enrolledAt: { math: time(0) } }
+  assert.equal(editorTask(data, student, []), undefined)
+  assert.equal(editorTask(data, student, ['quiz']), task)
+  for (const ids of [
+    [''],
+    [' '],
+    ['early'],
+    ['other'],
+    ['archived'],
+    ['gone'],
+    ['removed'],
+    ['quiz', 'quiz'],
+    ['quiz', 'other'],
+    ['', 'quiz'],
+  ]) {
+    assert.equal(editorTask(data, student, ids), null, JSON.stringify(ids))
+  }
 })

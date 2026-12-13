@@ -5,6 +5,7 @@ import { renderReminder } from '../src/academic/mail-template'
 import {
   deliveryExclusion,
   retryExpired,
+  reservationExpiresAt,
   mailPair as pair,
   openHighRisks,
 } from '../src/academic/mail-policy'
@@ -74,7 +75,6 @@ export function deliverySetup(env: Provider, signedInEmail: string | null) {
 }
 
 type PendingMail = Mail & {
-  reservedAt?: number
   sendBefore?: number
   retrying?: boolean
   fromWaiting?: boolean
@@ -294,10 +294,7 @@ export function reconcile(
 
 export function recoverInterrupted(mail: PendingMail[]) {
   for (const m of mail) {
-    if (
-      m.status === 'queued' &&
-      Date.now() - (m.reservedAt ?? Date.parse(m.firstAttemptAt ?? m.createdAt)) > 90_000
-    ) {
+    if (m.status === 'queued' && Date.now() >= reservationExpiresAt(m)) {
       clearReservation(m)
       delete m.failureReason
       m.status = 'failed'

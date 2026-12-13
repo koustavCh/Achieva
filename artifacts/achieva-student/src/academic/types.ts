@@ -107,6 +107,7 @@ export type Mail = {
   status: 'preview' | 'waiting' | 'sent' | 'failed' | 'queued'
   createdAt: string
   firstAttemptAt?: string
+  reservedAt?: number
   snapshot?: {
     task: Task
     course: Pick<Course, 'id' | 'code' | 'name' | 'section' | 'semester' | 'year'>

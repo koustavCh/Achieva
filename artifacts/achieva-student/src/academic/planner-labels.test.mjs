@@ -100,3 +100,37 @@ test('planner and alert actions disambiguate assessments even after an identical
   assert.doesNotMatch(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref a123456"/)
   assert.match(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref b123456"/)
 })
+
+test('recurring meetings use the saved course location on consecutive weeks', (t) => {
+  const monday = new Date(2026, 11, 14, 8).getTime()
+  t.mock.timers.enable({ apis: ['Date'], now: monday })
+  globalThis.window = { location: { search: '' } }
+  t.after(() => {
+    delete globalThis.window
+  })
+  const course = { id: 'cs-301', code: 'CS 301', room: 'QA Hall 512' }
+  const student = { id: 'learner', courseIds: [course.id] }
+  const data = {
+    students: [student],
+    courses: [course],
+    tasks: [],
+    plans: [],
+    reminders: [],
+    grades: [],
+    completed: {},
+    dismissed: [],
+  }
+  const value = { data, student, view: 'student', risks: [], scope: { ids: [], match: 'any' } }
+  const page = () =>
+    renderToStaticMarkup(createElement(Context.Provider, { value }, createElement(Planner)))
+  for (let week = 0; week < 2; week++) {
+    const html = page()
+    assert.match(html, /QA Hall 512/)
+    assert.doesNotMatch(html, /Science Hall 204|Life Sciences 110/)
+    t.mock.timers.tick(7 * 86400000)
+  }
+  course.room = 'Online'
+  assert.match(page(), /Online/)
+  course.room = ''
+  assert.match(page(), /Science Hall 204/)
+})

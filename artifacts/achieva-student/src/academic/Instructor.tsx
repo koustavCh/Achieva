@@ -1501,7 +1501,15 @@ export function Gradebook() {
   }, [trackDates, clock, activeTasks])
   const rows = useMemo(() => {
     if (tab !== 'grades' || unavailable) return []
-    const result = gradeRows(students, activeTasks, grades, gradeSearch, status, Date.now())
+    const result = gradeRows(
+      students,
+      activeTasks,
+      grades,
+      gradeSearch,
+      status,
+      Date.now(),
+      data.tasks,
+    )
     return sortGrades(result, order, data.courses, risks)
   }, [
     activeTasks,
@@ -1513,6 +1521,7 @@ export function Gradebook() {
     status,
     tab,
     data.courses,
+    data.tasks,
     risks,
     clock,
   ])
@@ -1521,6 +1530,7 @@ export function Gradebook() {
       t,
       data.courses.find((c) => c.id === t.courseId),
       taskSearch,
+      data.tasks,
     ),
   )
   const filters = JSON.stringify([scope.ids, scope.match, link, search, status, unavailable])
@@ -1609,7 +1619,7 @@ export function Gradebook() {
         if (trackDates) {
           const now = Date.now()
           const visible = new Set(
-            gradeRows(students, activeTasks, grades, gradeSearch, status, now)
+            gradeRows(students, activeTasks, grades, gradeSearch, status, now, data.tasks)
               .filter((r) => r.g)
               .map((r) => r.key),
           )

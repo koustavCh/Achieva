@@ -22,7 +22,7 @@ const { isAssigned, rawScore } = await import('../src/academic/types.ts')
 const { calculateRisks } = await import('../src/academic/risk.ts')
 const { deliveryCounts, retryExpired, deliveryExclusion } =
   await import('../src/academic/mail-policy.ts')
-const { previewsMatch } = await import('../src/academic/workspace-clock.ts')
+const { previewsMatch, readUpdatedPreviews } = await import('../src/academic/workspace-clock.ts')
 const { alertsFor } = await import('../src/academic/plan-actions.ts')
 hooks.deregister()
 
@@ -487,6 +487,58 @@ test('opt-in, provider setup, sample safeguards, course and task context and per
   assert.equal(provider.length, 1)
   state.data.students[0].email = 'new@fixture.school'
   await put(state, 422)
+})
+
+test('an open tab recovers a lost final delivery update even when version polling returns 204', async (t) => {
+  const { call, put, retry, provider, env, db } = harness(t, true)
+  const start = Date.parse('2030-01-01T12:00:00Z')
+  let now = start
+  t.mock.method(Date, 'now', () => now)
+  const data = fixture()
+  data.students[0].emailOptIn = true
+  data.emailEnabled = true
+  data.mailManual = true
+  const state = await put({ ...(await call()), data })
+  db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF mail ON workspaces
+    WHEN instr(NEW.mail, '"status":"sent"') > 0
+    BEGIN SELECT RAISE(ABORT, 'lost confirmation'); END`)
+  const selection = [{ studentId: 'learner', taskId: 'new', status: 'preview' }]
+  await call('POST', { version: state.version, selection }, 'a', 503, '/api/send')
+  db.exec('DROP TRIGGER interrupt')
+  const tab = await call()
+  assert.equal(tab.mail[0].status, 'queued')
+  assert.equal(tab.mail[0].reservedAt, start)
+  const risks = calculateRisks(data, now)
+  now += 89_999
+  assert.equal(previewsMatch(data, risks, tab.mail), true)
+  await retry(tab, 409)
+  const fetchProvider = globalThis.fetch
+  try {
+    // Route the browser's full refresh back through the authenticated API.
+    globalThis.fetch = (url, init) => {
+      assert.equal(url, '/api/state')
+      assert.equal(init.method, 'GET')
+      return handleApi(new Request('https://test.invalid' + url, init), env, 'a', 'Owner')
+    }
+    for (const age of [90_000, 3_600_000, 21_600_000]) {
+      now = start + age
+      await call('GET', undefined, 'a', 204, '/api/state?since=' + tab.version)
+      assert.equal(previewsMatch(data, risks, tab.mail), false)
+      const mail = await readUpdatedPreviews(tab, risks, new AbortController().signal, grant('a'))
+      assert.equal(mail[0].status, 'failed')
+      assert.match(mail[0].error, /interrupted/)
+      assert.equal(mail[0].id, tab.mail[0].id)
+      assert.equal(previewsMatch(data, risks, mail), true)
+      assert.deepEqual(mail, (await call()).mail)
+    }
+  } finally {
+    globalThis.fetch = fetchProvider
+  }
+  assert.equal(provider.length, 1)
+  assert.equal((await retry(tab)).mail[0].status, 'sent')
+  assert.equal(provider.length, 2)
+  assert.equal(provider[0].headers['Idempotency-Key'], provider[1].headers['Idempotency-Key'])
+  assert.equal(provider[0].body, provider[1].body)
 })
 
 test('failed delivery can retry under the same provider key without sending on routine saves', async (t) => {

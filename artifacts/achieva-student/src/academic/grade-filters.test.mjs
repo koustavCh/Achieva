@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { unrestricted } from './course-scope.ts'
+import { taskMatches } from './task-details.ts'
 import { gradeChoice, gradeIds, readGradeLink, writeGradeLink } from './gradebook-link.ts'
 import {
   eligibleGradeChoices,
@@ -253,6 +254,32 @@ test('filtered grades preserve zero and exact percentages, resolve namesakes by 
     gradeKey({ studentId: 'a:b', taskId: 'c' }),
     gradeKey({ studentId: 'a', taskId: 'b:c' }),
   )
+})
+
+test('Grades and Tasks find exact displayed references without widening the selection', () => {
+  const first = task('grade-A123456', 'x', 'Quiz', 'Review', now - 1)
+  const second = { ...first, id: 'grade-B123456' }
+  const single = { ...first, id: 'grade-C123456', title: 'Other' }
+  const all = [first, second, single]
+  const score = { studentId: 'b', taskId: first.id, points: 0 }
+  const grades = new Map([[gradeKey(score), score]])
+  const findTasks = (search) => all.filter((t) => taskMatches(t, undefined, search, all))
+  const findGrades = (search, statuses = [], selected = [first]) =>
+    gradeRows(data.students, selected, grades, search, statuses, now, all)
+  for (const search of ['  REf   a123456  ', 'A123456', 'a123456']) {
+    assert.deepEqual(findTasks(search), [first])
+    // Only b was enrolled at the deadline. The duplicate remains outside the task filter.
+    assert.deepEqual(pairs(findGrades(search, ['Graded', 'Past due'])), ['b-' + first.id])
+    assert.deepEqual(findGrades(search, ['Ungraded']), [])
+    assert.deepEqual(findGrades(search, ['Upcoming']), [])
+    assert.deepEqual(findGrades(search, [], [second]), [])
+  }
+  for (const hidden of ['123456', 'Ref 123456', first.id, 'C123456', 'Ref C123456']) {
+    assert.deepEqual(findTasks(hidden), [])
+    assert.deepEqual(findGrades(hidden, [], all), [])
+  }
+  assert.deepEqual(findTasks('review'), [first, second])
+  assert.deepEqual(pairs(findGrades('b@example.test')), ['b-' + first.id])
 })
 
 test('deadlines use local midnight across 23-hour and 25-hour days and include the exact cutoff in past due', () => {

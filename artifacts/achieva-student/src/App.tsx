@@ -658,7 +658,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   useEffect(() => {
     if (!state) return
     const refresh = () => tick(Date.now())
-    const next = nextWorkspaceTick(state.data.tasks, clock)
+    const next = nextWorkspaceTick(state.data.tasks, clock, state.mail)
     const timer = window.setTimeout(refresh, Math.max(1, next - Date.now()))
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
@@ -667,10 +667,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [state?.data, clock])
+  }, [state?.data, state?.mail, clock])
   useEffect(() => {
     if (!state || busy || view !== 'instructor') return
-    if (previewsMatch(state.data, risks, state.mail)) {
+    if (previewsMatch(state.data, risks, state.mail, clock)) {
       previewWarning.current = false
       return
     }
@@ -693,7 +693,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         setToast(error instanceof Error ? error.message : 'Could not refresh risk email previews.')
       })
     return () => controller.abort()
-  }, [state, busy, risks, view])
+  }, [state, busy, risks, view, clock, token, leave])
   // Once selected, a missing ID must never resolve to an unrelated student's records.
   const signedInStudent = state?.profile.role === 'student' ? state.profile.studentId : activeId
   const student = state?.data.students.find((s) => s.id === signedInStudent)

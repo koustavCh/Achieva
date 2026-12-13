@@ -5,6 +5,14 @@
   --study-color: var(--ink, #172035);
   color: var(--study-color);
 }
+.study-link-warning {
+  padding: 0.875rem 1rem;
+  margin: 0 0 1rem;
+  color: #8d3925;
+  background: #fff4ef;
+  border-radius: 10px;
+  line-height: 1.5;
+}
 .study-page .panel {
   padding: 0;
   min-width: 0;

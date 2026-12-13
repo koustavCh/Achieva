@@ -515,3 +515,72 @@ test('missing inbox configuration fails closed while the existing outbox keeps i
   assert.equal((await api('state')).emailConfigured, true)
   assert.equal(provider.reads.length + provider.sends.length, 0)
 })
+
+function addHistoricalCopy(db, { sentAt, body = reply.body, recipient = to }) {
+  const copy = { body, to: recipient, requestId: crypto.randomUUID() }
+  db.prepare(
+    `INSERT INTO inbox_replies
+     (owner_id, mailbox, request_id, message_id, recipient, body, created_at, sent_at, receipt)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    'owner',
+    mailbox,
+    copy.requestId,
+    id,
+    recipient,
+    body,
+    sentAt ?? Date.now(),
+    sentAt,
+    sentAt === null ? null : 'earlier-acceptance',
+  )
+  return copy
+}
+
+test('a historical accepted twin blocks the unresolved key without erasing its history', async (t) => {
+  const { api, send, provider, db } = await setup(t)
+  provider.sendStatus = 429
+  await send(reply, 429)
+  provider.sendStatus = 200
+  const accepted = addHistoricalCopy(db, { sentAt: Date.now() })
+  const history = await api(thread)
+  assert.equal(history.pending[0].retryBlocked, true)
+  assert.equal(history.replies[0].requestId, accepted.requestId)
+  assert.match((await send(reply, 409)).error, /matching reply/)
+  await send({ ...reply, requestId: crypto.randomUUID() }, 409)
+  assert.equal((await send(accepted)).requestId, accepted.requestId)
+  assert.equal(provider.sends.length, 1)
+  await send({ ...reply, body: 'A different follow-up', requestId: crypto.randomUUID() })
+  assert.equal(provider.sends.length, 2)
+  assert.equal((await api(thread)).pending[0].retryBlocked, true)
+})
+
+test('two historical pending keys block each other across line endings and address case', async (t) => {
+  const { api, send, provider, db } = await setup(t)
+  const first = addHistoricalCopy(db, { sentAt: null })
+  const second = addHistoricalCopy(db, {
+    sentAt: null,
+    body: reply.body.replace('\n', '\r\n'),
+    recipient: to.toUpperCase(),
+  })
+  assert.deepEqual(
+    (await api(thread)).pending.map((r) => r.retryBlocked),
+    [true, true],
+  )
+  await send(first, 409)
+  await send(second, 409)
+  assert.equal(provider.sends.length, 0)
+})
+
+test('retry conflicts cannot age out while the original key remains valid', async (t) => {
+  const { api, send, provider, db } = await setup(t)
+  addHistoricalCopy(db, { sentAt: Date.now() - 24 * 3600_000 })
+  const pending = addHistoricalCopy(db, { sentAt: null })
+  assert.equal((await api(thread)).pending[0].retryBlocked, undefined)
+  db.prepare('UPDATE inbox_replies SET created_at=? WHERE request_id=?').run(
+    Date.now() - 2 * 3600_000,
+    pending.requestId,
+  )
+  assert.equal((await api(thread)).pending[0].retryBlocked, true)
+  await send(pending, 409)
+  assert.equal(provider.sends.length, 0)
+})

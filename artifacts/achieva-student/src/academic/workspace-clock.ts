@@ -1,10 +1,10 @@
-import { mailPair as pair, openHighRisks } from './mail-policy.ts'
+import { mailPair as pair, openHighRisks, reservationExpiresAt } from './mail-policy.ts'
 import { profileHeaders } from './profile-client.ts'
 import type { Data, Mail, Risk, State, Task } from './types.ts'
 
 // Preserve the existing minute heartbeat, but update all views immediately when
 // a task enters the seven-day list, triggers a due alert or reaches its deadline.
-export function nextWorkspaceTick(tasks: Task[], now: number) {
+export function nextWorkspaceTick(tasks: Task[], now: number, mail: Mail[] = []) {
   let next = Math.min(now + 60_000, new Date(now).setHours(24, 0, 0, 0))
   for (const task of tasks) {
     const due = Date.parse(task.due)
@@ -12,14 +12,22 @@ export function nextWorkspaceTick(tasks: Task[], now: number) {
       if (at > now && at < next) next = at
     }
   }
+  for (const entry of mail) {
+    if (entry.status !== 'queued') continue
+    const expiry = reservationExpiresAt(entry)
+    if (expiry > now && expiry < next) next = expiry
+  }
   return next
 }
 
 // Mirrors the open-task criterion used by the outbox. Accepted receipts can
 // remain in history after a task closes and also satisfy a current high risk.
-export function previewsMatch(data: Data, risks: Risk[], mail: Mail[]) {
+export function previewsMatch(data: Data, risks: Risk[], mail: Mail[], now = Date.now()) {
   const open = new Set(openHighRisks(data, risks).map(pair))
   for (const entry of mail) {
+    // Expiring a claim changes its read-time status without a version bump.
+    // Force an authenticated, read-only refresh even if every risk pair matches.
+    if (entry.status === 'queued' && now >= reservationExpiresAt(entry)) return false
     if (!open.delete(pair(entry)) && entry.status !== 'sent') return false
   }
   return open.size === 0

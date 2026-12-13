@@ -38,7 +38,7 @@ export function taskDescription(task: Task, tasks: readonly Task[] = []) {
 }
 
 // Use the same reference in the browser and Worker, even in different time zones.
-function taskReference(task: Task, tasks: readonly Task[]) {
+function referenceCode(task: Task, tasks: readonly Task[]) {
   // Equal minutes can also display identically when a clock turns back.
   // Cover half-hour through two-hour changes independent of the viewer's zone.
   const minute = Math.floor(Date.parse(task.due) / 60000)
@@ -54,7 +54,20 @@ function taskReference(task: Task, tasks: readonly Task[]) {
     twins.some((other) => other.id.slice(-length) === task.id.slice(-length))
   )
     length++
-  return ' · Ref ' + task.id.slice(-length)
+  return task.id.slice(-length)
+}
+
+function taskReference(task: Task, tasks: readonly Task[]) {
+  const code = referenceCode(task, tasks)
+  return code ? ' · Ref ' + code : ''
+}
+
+// Only the complete, visible reference is searchable. Reject unrelated queries
+// before resolving duplicates, using the same snapshot as the display label.
+export function matchesTaskReference(task: Task, tasks: readonly Task[], needle: string) {
+  const code = needle.startsWith('ref ') ? needle.slice(4) : needle
+  if (!code || !task.id.toLowerCase().endsWith(code)) return false
+  return referenceCode(task, tasks).toLowerCase() === code
 }
 
 export function reminderDetail(task: Task, tasks: readonly Task[]) {
@@ -64,9 +77,16 @@ export function reminderDetail(task: Task, tasks: readonly Task[]) {
   )
 }
 
-export function taskMatches(task: Task, course: Course | undefined, query: string) {
+export function taskMatches(
+  task: Task,
+  course: Course | undefined,
+  query: string,
+  tasks: readonly Task[] = [],
+) {
+  const needle = searchKey(query)
+  if (!needle) return true
   const haystack = [task.title, task.kind, course?.code, course?.name].join(' ')
-  return searchKey(haystack).includes(searchKey(query))
+  return searchKey(haystack).includes(needle) || matchesTaskReference(task, tasks, needle)
 }
 
 // Date silently moves a nonexistent wall time into the following hour. Reject

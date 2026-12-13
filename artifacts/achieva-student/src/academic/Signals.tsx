@@ -873,8 +873,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
   const enabled = data.emailEnabled && emailConfigured
   const scoped = mailRows(mail, students, tasks, courses, scope)
   const filtered = listMail(scoped, filters, order)
-  const detail = (m: Mail, task?: Task) =>
-    m.status === 'sent' ? (m.snapshot?.detail ?? '') : task ? taskQualifier(task, data.tasks) : ''
+  const currentDetail = (task?: Task) => (task ? taskQualifier(task, data.tasks) : '')
   const chosen = mail.find((m) => m.id === selected)
   const chosenTask = chosen && tasks.get(chosen.taskId)
   const pastDue = chosenTask && Date.parse(chosenTask.due) <= Date.now()
@@ -1043,7 +1042,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map(({ m, who, task, course, dueLabel }) => (
+                  {shown.map(({ m, who, task, course, dueLabel, historicalDetail }) => (
                     <tr key={m.id} onClick={() => setSelected(m.id)}>
                       <td className="sgStudent">
                         <div className="mailSelect">
@@ -1057,7 +1056,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                               (course?.code ?? '') +
                               ' · ' +
                               (task?.title ?? 'Archived task') +
-                              detail(m, task)
+                              (historicalDetail ?? currentDetail(task))
                             }
                             checked={picked.includes(m.id)}
                             disabled={
@@ -1082,15 +1081,15 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                         {task?.title || 'Archived task'}
                         {course && (
                           <small>
-                            {m.status === 'sent' ? receiptCourse(course) : course.code} ·{' '}
-                            {task?.kind}
+                            {historicalDetail !== undefined ? receiptCourse(course) : course.code}
+                            {m.status === 'failed' && ' · ' + course.name} · {task?.kind}
                             {dueLabel && ' · ' + dueLabel}
                           </small>
                         )}
                       </td>
                       <td className="sgDue">{dateLabel(m.createdAt)}</td>
                       <td className="sgBadge">
-                        <EmailStatus mail={m} task={task} />
+                        <EmailStatus mail={m} task={tasks.get(m.taskId)} />
                       </td>
                       <td className="sgOpen">
                         <button
@@ -1100,7 +1099,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                             m.to +
                             ', ' +
                             (task?.title || 'Archived task') +
-                            detail(m, task)
+                            (historicalDetail ?? currentDetail(task))
                           }
                           onClick={() => setSelected(m.id)}
                         >
@@ -1171,11 +1170,13 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
               </p>
               {currentRisk && chosen.status !== 'sent' && chosen.status !== 'queued' && (
                 <div className="mailWhy">
-                  <strong>Why this reminder?</strong>
+                  <strong>
+                    {chosen.status === 'failed' ? 'Current risk estimate' : 'Why this reminder?'}
+                  </strong>
                   <p>
                     Achieva currently estimates a {percent(currentRisk)} chance of scoring below 70%
                     on {chosenTask?.title}
-                    {detail(chosen, chosenTask)}. The reminder threshold is 60%.
+                    {currentDetail(chosenTask)}. The reminder threshold is 60%.
                   </p>
                   <p className="sgFine">
                     {currentRisk.priorCount < 3 ? 'Limited grade history. ' : ''}This estimate uses

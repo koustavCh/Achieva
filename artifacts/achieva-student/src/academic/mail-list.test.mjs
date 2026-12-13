@@ -233,3 +233,71 @@ test('email history restores only filters and valid ordering, never pending send
   ])
     assert.deepEqual(readMailList(value), { filters: emptyFilters, order: 'Newest first' })
 })
+
+for (const format of ['snapshot', 'legacy text']) {
+  test('failed reminders retain original labels and references after edits with ' + format, () => {
+    const m = {
+      ...messages[0],
+      status: 'failed',
+      to: 'learner@fixture.school',
+      retryBlocked: true,
+      body:
+        'Here’s a study reminder for this task.\n\nCS 90 · Earlier title · Section B · Fall 2026\n' +
+        'Old final (Exam) · 20 pts · Ref abcdef\nDue Thu, 17 Dec 2026 17:00:00 UTC',
+    }
+    if (format === 'snapshot') {
+      m.snapshot = {
+        course: {
+          id: 'x',
+          code: 'CS 90',
+          name: 'Earlier title',
+          section: 'B',
+          semester: 'Fall',
+          year: 2026,
+        },
+        task: {
+          ...task('q1', 'x', 'Old final', 'Exam', 17),
+          due: '2026-12-17T17:00:00.000Z',
+          maxPoints: 20,
+        },
+        detail: ' · 20 pts · Ref abcdef',
+      }
+    }
+    const before = structuredClone(m)
+    const draft = { ...messages[1], to: 'other@fixture.school', createdAt: '2026-11-01T00:00:00Z' }
+    const source = mailRows([m, draft], students, tasks, courses, { ids: ['x'], match: 'any' })
+    const [r] = source
+    assert.equal(r.task.title, 'Old final')
+    assert.equal(r.task.kind, 'Exam')
+    assert.equal(r.task.due, '2026-12-17T17:00:00.000Z')
+    assert.equal(r.course.code, 'CS 90')
+    assert.equal(r.course.name, 'Earlier title')
+    assert.match(r.dueLabel, /20 pts · Ref abcdef$/)
+    assert.equal(r.historicalDetail, ' · 20 pts · Ref abcdef')
+    for (const query of [
+      'CS 90',
+      'Earlier title',
+      'Section B',
+      'Fall 2026',
+      'Old final',
+      'Exam',
+      '17 Dec 2026',
+      '2026-12-17',
+      'Ref abcdef',
+      'abcdef',
+    ]) {
+      assert.equal(ids({ query }, undefined, source), 'a', query)
+    }
+    for (const query of ['CS 9', 'Intro to Algorithms', 'Quiz 2']) {
+      assert.equal(ids({ query, statuses: ['Failed'] }, undefined, source), 'a')
+    }
+    assert.equal(ids({}, 'Earliest deadline', source), 'ba')
+    const [choice] = mailTaskOptions(source)
+    assert.equal(choice.name, 'Quiz 2')
+    assert.match(choice.detail, /Old final/)
+    assert.match(choice.keywords, /Ref abcdef/)
+    assert.deepEqual(mailTaskOptions([...source].reverse()), [choice])
+    assert.equal(mailRows([m], students, tasks, courses, { ids: ['y'], match: 'any' }).length, 0)
+    assert.deepEqual(m, before)
+  })
+}

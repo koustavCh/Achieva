@@ -89,3 +89,27 @@ test('clock refresh includes the profile and reports expired access without merg
   get.mock.mockImplementationOnce(async () => new Response('', { status: 401 }))
   await assert.rejects(readUpdatedPreviews(snapshot, after, signal, 'tab-grant'), /Profile expired/)
 })
+
+test('queued mail expires by reservation, including retries and older records', () => {
+  const queued = {
+    ...preview,
+    status: 'queued',
+    createdAt: iso(at - 86_400_000),
+    firstAttemptAt: iso(at - 3_600_000),
+    reservedAt: at,
+  }
+  assert.equal(nextWorkspaceTick([], at, [queued]), at + 60_000)
+  assert.equal(nextWorkspaceTick([], at + 60_000, [queued]), at + 90_000)
+  assert.equal(previewsMatch(data, after, [queued], at + 89_999), true)
+  assert.equal(previewsMatch(data, after, [queued], at + 90_000), false)
+  assert.equal(nextWorkspaceTick([], at + 90_000, [queued]), at + 150_000)
+  for (const status of ['sent', 'preview', 'waiting', 'failed']) {
+    const entry = { ...queued, status }
+    assert.equal(nextWorkspaceTick([], at + 60_000, [entry]), at + 120_000)
+    assert.equal(previewsMatch(data, after, [entry], at + 90_000), true)
+  }
+  delete queued.reservedAt
+  assert.equal(previewsMatch(data, after, [queued], at), false)
+  delete queued.firstAttemptAt
+  assert.equal(previewsMatch(data, after, [queued], at), false)
+})
