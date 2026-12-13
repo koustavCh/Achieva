@@ -67,7 +67,7 @@ Choose **Advanced sorting** from the student sort menu to add, reorder or remove
 
 ## Email delivery
 
-**Emails** starts in Preview mode. It lists one study reminder per student and task. **View** shows the message and, for pending reminders, an instructor-only explanation of the current estimate. **How reminders work** explains the rules.
+**Emails → Risk reminders** starts in Preview mode. It lists one study reminder per student and task. **View** shows the message and, for pending reminders, an instructor-only explanation of the current estimate. **How reminders work** explains the rules.
 
 - Search by name, recipient address, subject, task, type, course or the displayed **Ref** for a duplicate task. The main search matches the details on each reminder. The task dropdown combines the task’s current title, its earlier recorded titles and names from visible receipts under one checkbox. Selecting it includes all matching reminders for that task ID. Old names that were never saved cannot be reconstructed. Deleting the task clears the name history.
 - Select multiple students, tasks, task types and delivery statuses. The course filter uses the same Any/All enrollment rules as the roster. **All dates** filters by Created, inclusive of both local calendar dates. Use **Advanced sorting** to order by multiple fields. A change to list filters or order clears the review selection. List filters never authorize delivery.
@@ -82,6 +82,17 @@ Choose **Advanced sorting** from the student sort menu to add, reorder or remove
 - Dropping a course hides earlier records. Re-enrollment preserves acceptance and retry history for the same student and task. Deleting either record permanently clears that history.
 
 A changed deadline reopens the affected in-app risk and due alerts. This does not resend an accepted email. When a deadline changes the set of open high-risk tasks, the instructor view refreshes email previews with a read-only request. A preview refresh never sends email.
+
+## Instructor inbox and replies
+
+Open **Emails → Inbox** to read messages addressed to the configured sender. **Refresh** retrieves the newest page. **Load older messages** extends the local list. Search matches senders, addresses and subjects on the loaded pages. Incoming HTML is converted to text. Attachment names and sizes are informational. The inbox reflects messages available in Resend and does not archive incoming bodies.
+
+Choose a message, then **Reply → Review reply**. Check the address, especially if the sender specified a different Reply-To. **Edit reply** returns to the draft. **Send reply** sends one real, plain-text message even when reminders are in Preview. A provider receipt confirms acceptance. Only an inbox check verifies arrival. Drafts stay in memory while switching between Inbox and Risk reminders and are cleared on leaving Emails or reloading.
+
+- Keep the Site private. Set the secret `ACHIEVA_INBOX_OWNER` to the owning instructor’s trusted Sites user ID. Only this owner with an active instructor grant can read mail or reply. Student profiles and the student preview have no inbox.
+- Enable receiving on the verified sender domain in Resend. Keep outbound `RESEND_API_KEY` separate. Configure a dedicated receiving key as the Site secret `RESEND_INBOX_API_KEY`, or set `ACHIEVA_INBOX_WRAP_KEY` to a new 32-byte random secret encoded in base64 and connect the receiving key once via the private Inbox. Resend currently requires Full access for reading. Achieva uses that credential for fixed receiving endpoints only.
+- The one-time form validates incoming mail access, then seals the key with AES-256-GCM and binds it to the owner and mailbox. Keep the wrapping secret stable. To rotate, set an overriding `RESEND_INBOX_API_KEY` secret, redeploy and verify the inbox before revoking the old receiving key at Resend. Never put credentials in source or browser storage.
+- Read markers and reply attempts (including recipient and text) live in separate owner-scoped tables. Successful replies appear under the original message. After an uncertain send, refresh the thread first. Retrying an unchanged pending draft reuses the same provider key for up to 23 hours. Check the provider log before creating a replacement. Inbox operations never change reminder consent, records, or workspace versions.
 
 ## Development
 

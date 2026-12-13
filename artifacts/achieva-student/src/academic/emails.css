@@ -226,3 +226,61 @@
     white-space: normal;
   }
 }
+
+.mailViews {
+  display: inline-flex;
+  padding: 4px;
+  max-width: 100%;
+  margin: 0 0 1.15rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #eaeef7;
+}
+.mailViews button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.55rem clamp(0.6rem, 2vw, 1.2rem);
+  border-radius: 8px;
+  color: #505c70;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.mailViews button:hover {
+  color: var(--blue);
+}
+.mailViews button[aria-pressed='true'] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 4px #152e6017;
+}
+.mailViews svg {
+  flex-shrink: 0;
+}
+.mailConnection {
+  padding: 1.4rem;
+}
+.mailConnection form,
+.mailConnection label {
+  display: grid;
+  gap: 0.8rem;
+  justify-items: start;
+}
+.mailConnection p {
+  max-width: 64ch;
+  margin: 0.75rem 0;
+  color: var(--muted);
+}
+.mailConnection p[role='alert'] {
+  color: #a12f32;
+}
+.mailConnection label {
+  width: min(26rem, 100%);
+  gap: 0.3rem;
+  font-weight: 600;
+}
+.mailConnection input {
+  width: 100%;
+  min-width: 0;
+}

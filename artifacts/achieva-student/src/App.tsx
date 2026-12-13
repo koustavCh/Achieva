@@ -17,7 +17,7 @@ import {
   searchTask,
   searchResults,
 } from './academic/workspace-navigation'
-import { useEffect, useState, useMemo, useRef, useLayoutEffect } from 'react'
+import { useCallback, useEffect, useState, useMemo, useRef, useLayoutEffect } from 'react'
 import {
   BookOpen,
   Bell,
@@ -536,13 +536,13 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
 export default function App() {
   const [token, setToken] = useState(storedProfile)
   const [notice, setNotice] = useState('')
-  function leave(reason = '') {
+  const leave = useCallback((reason = '') => {
     clearProfile()
     history.replaceState({}, '', '/login')
     setNotice(reason)
     setToken('')
     window.scrollTo(0, 0)
-  }
+  }, [])
   useEffect(() => {
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted && token) {
@@ -894,6 +894,43 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       setBusy(false)
     }
   }
+  const inboxRequest = useCallback(
+    async <T,>(
+      path: string,
+      { signal, body }: { signal?: AbortSignal; body?: unknown } = {},
+    ): Promise<T> => {
+      if (view !== 'instructor' || !/^\/api\/inbox(?:[/?]|$)/.test(path))
+        throw Error('Open the instructor inbox to continue.')
+      const posting = body !== undefined
+      try {
+        const response = await fetch(path, {
+          method: posting ? 'POST' : 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          mode: 'same-origin',
+          signal,
+          headers: { ...profileHeaders(token), ...(posting ? postHeaders : {}) },
+          body: posting ? JSON.stringify(body) : undefined,
+        })
+        if (response.status === 401 && !signal?.aborted) {
+          leave('Your session expired. Please sign in again.')
+          throw Error('Please sign in again.')
+        }
+        const result = await response.json()
+        if (!response.ok) throw Error(result.error || 'Could not complete this inbox request.')
+        return result as T
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof SyntaxError)
+          throw Error(
+            path.endsWith('/reply')
+              ? 'Sending could not be confirmed. Refresh the thread before retrying.'
+              : 'The inbox could not be reached. Check your connection and try again.',
+          )
+        throw error
+      }
+    },
+    [token, view, leave],
+  )
   async function testDelivery() {
     if (lock.current || view !== 'instructor') throw Error('Reopen delivery settings to test.')
     lock.current = true
@@ -969,6 +1006,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     save: persist,
     sendMail: (targets) => persist(null, undefined, undefined, targets),
     testDelivery,
+    inboxRequest,
     retryMail: (id) => persist(null, 'Email status updated', id),
     notify: setToast,
     switchView,

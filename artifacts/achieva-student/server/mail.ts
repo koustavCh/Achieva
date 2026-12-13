@@ -44,7 +44,7 @@ export function rememberMailTitles(before: Data, after: Data) {
   else delete after.mailTaskTitles
 }
 
-function senderAddress(env: Provider) {
+export function senderAddress(env: Provider) {
   const from = env.ALERT_FROM?.trim() ?? ''
   const sender = from.match(/^[^<>\r\n]*<([^<>]+)>$/)?.[1] ?? from
   return validEmail(sender) ? sender.toLowerCase() : ''

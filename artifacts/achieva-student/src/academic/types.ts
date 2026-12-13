@@ -146,6 +146,7 @@ export type Workspace = State & {
   sendMail: (targets: MailTarget[]) => Promise<boolean>
   retryMail: (id: string) => Promise<boolean>
   testDelivery: () => Promise<string>
+  inboxRequest: <T>(path: string, options?: { signal?: AbortSignal; body?: unknown }) => Promise<T>
   save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
   busy: boolean
   navigate: (path: string, mode?: 'opt-in-roster') => void

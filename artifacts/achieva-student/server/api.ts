@@ -1,3 +1,4 @@
+import { inbox, type InboxEnv } from './inbox'
 import { seedData } from '../src/academic/seed'
 import type { Data, State } from '../src/academic/types'
 import { captureGradeRisk } from './grade-risk'
@@ -28,7 +29,7 @@ import {
   type Snapshot,
 } from './storage'
 
-export type ApiEnv = Provider & ProfileEnv
+export type ApiEnv = Provider & ProfileEnv & InboxEnv
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 // Risk and due notifications refer to a particular deadline. A read receipt
@@ -94,6 +95,11 @@ export async function handleApi(
     const profile = await requireProfile(request, env.DB, userId)
     const studentId = profile.studentId
     const signedInEmail = request.headers.get('oai-authenticated-user-email')
+    if (path === '/api/inbox' || path.startsWith('/api/inbox/')) {
+      if (profile.role !== 'instructor')
+        throw new Problem('Only instructors can open the inbox.', 403)
+      return Response.json(await inbox(request, env, userId), { headers })
+    }
     if (path === '/api/test-delivery') {
       if (profile.role !== 'instructor')
         throw new Problem('Only instructors can test delivery.', 403)

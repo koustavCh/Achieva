@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 export const workspaces = sqliteTable('workspaces', {
   owner: text('owner_id').primaryKey().notNull(),
   version: integer('version').notNull(),
@@ -29,4 +29,47 @@ export const profileSessions = sqliteTable(
     expiresAt: integer('expires_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.owner, t.tokenHash] })],
+)
+
+// Inbox state lives outside versioned academic snapshots and the reminder queue.
+export const inboxReads = sqliteTable(
+  'inbox_reads',
+  {
+    owner: text('owner_id').notNull(),
+    mailbox: text('mailbox').notNull(),
+    message: text('message_id').notNull(),
+    openedAt: integer('opened_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.owner, t.mailbox, t.message] })],
+)
+
+export const inboxReplies = sqliteTable(
+  'inbox_replies',
+  {
+    owner: text('owner_id').notNull(),
+    mailbox: text('mailbox').notNull(),
+    request: text('request_id').notNull(),
+    message: text('message_id').notNull(),
+    recipient: text('recipient').notNull(),
+    body: text('body').notNull(),
+    createdAt: integer('created_at').notNull(),
+    sentAt: integer('sent_at'),
+    receipt: text('receipt'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.owner, t.mailbox, t.request] }),
+    index('inbox_thread').on(t.owner, t.mailbox, t.message, t.sentAt),
+  ],
+)
+
+// The site has no key read-back API. The wrapping secret lives in Sites.
+export const inboxConnections = sqliteTable(
+  'inbox_connections',
+  {
+    owner: text('owner_id').notNull(),
+    mailbox: text('mailbox').notNull(),
+    nonce: text('nonce').notNull(),
+    ciphertext: text('ciphertext').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.owner, t.mailbox] })],
 )

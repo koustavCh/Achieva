@@ -1,0 +1,244 @@
+import { replySubject, type InboxPage, type InboxReply } from '../src/academic/inbox-types'
+import { getInbound, listInbound, type InboundMessage } from './inbound'
+import { connect, connectionStatus, readKey, type InboxEnv, type Mailbox } from './inbox-connection'
+import { configured, senderAddress, type Provider } from './mail'
+import { bytes, type Database } from './storage'
+import { object, Problem, validEmail } from './validation'
+export type { InboxEnv } from './inbox-connection'
+
+type StoredReply = {
+  request_id: string
+  message_id: string
+  recipient: string
+  body: string
+  created_at: number
+  sent_at: number | null
+}
+const uuid = (v: unknown): v is string =>
+  typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
+const reply = (r: StoredReply): InboxReply => ({
+  requestId: r.request_id,
+  to: r.recipient,
+  body: r.body,
+  sentAt: new Date(r.sent_at!).toISOString(),
+})
+
+async function payload(request: Request, fields: string[], limit: number) {
+  if (Number(request.headers.get('content-length')) > limit)
+    throw new Problem('Request too large.', 413)
+  const raw = await request.text()
+  if (bytes(raw) > limit) throw new Problem('Request too large.', 413)
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    throw new Problem('Invalid JSON.', 400)
+  }
+  if (
+    !object(data) ||
+    Object.keys(data).length !== fields.length ||
+    fields.some((f) => !Object.hasOwn(data, f))
+  )
+    throw new Problem('Unexpected inbox request fields.')
+  return data
+}
+
+async function list(box: Mailbox, key: string, after?: string): Promise<InboxPage> {
+  const { db, owner, address } = box
+  const { messages, next } = await listInbound(key, address, after)
+  const ids = messages.map((m) => m.id)
+  if (ids.length) {
+    // At most 25 IDs per page. Never query unrelated correspondence.
+    const placeholders = ids.map(() => '?').join(',')
+    const result = await db
+      .prepare(
+        'SELECT message_id, 0 AS replied FROM inbox_reads WHERE owner_id=? AND mailbox=? AND message_id IN (' +
+          placeholders +
+          ') UNION SELECT message_id, 1 AS replied FROM inbox_replies WHERE owner_id=? AND mailbox=? AND sent_at IS NOT NULL AND message_id IN (' +
+          placeholders +
+          ')',
+      )
+      .bind(owner, address, ...ids, owner, address, ...ids)
+      .all()
+    const flags = result.results as { message_id: string; replied: number }[]
+    for (const message of messages) {
+      message.read = flags.some((flag) => flag.message_id === message.id)
+      message.replied = flags.some((flag) => flag.message_id === message.id && flag.replied)
+    }
+  }
+  return { mailbox: address, messages, next }
+}
+
+async function detail(box: Mailbox, key: string, id: string) {
+  const { db, owner, address } = box
+  const { messageId, references, ...message } = await getInbound(key, address, id)
+  const [read, rows] = await Promise.all([
+    db
+      .prepare('SELECT 1 FROM inbox_reads WHERE owner_id=? AND mailbox=? AND message_id=?')
+      .bind(owner, address, id)
+      .first(),
+    db
+      .prepare(
+        'SELECT request_id, recipient, body, sent_at FROM inbox_replies WHERE owner_id=? AND mailbox=? AND message_id=? AND sent_at IS NOT NULL ORDER BY sent_at',
+      )
+      .bind(owner, address, id)
+      .all(),
+  ])
+  const replies = (rows.results as StoredReply[]).map(reply)
+  return { ...message, read: !!read || !!replies.length, replied: !!replies.length, replies }
+}
+
+async function dispatch(env: Provider, message: InboundMessage, item: StoredReply) {
+  const thread = message.messageId
+    ? {
+        'In-Reply-To': message.messageId,
+        References: [message.references, message.messageId].filter(Boolean).join(' '),
+      }
+    : undefined
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(12_000),
+      headers: {
+        Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
+        'Content-Type': 'application/json',
+        'User-Agent': 'Achieva/1.0',
+        'Idempotency-Key': 'achieva-inbox/' + item.request_id,
+      },
+      body: JSON.stringify({
+        from: env.ALERT_FROM!.trim(),
+        to: [item.recipient],
+        subject: replySubject(message.subject),
+        text: item.body,
+        headers: thread,
+      }),
+    })
+    if (response.ok) {
+      const data = await response.json()
+      if (object(data) && typeof data.id === 'string' && data.id.trim() && data.id.length <= 200)
+        return data.id
+    } else {
+      await response.body?.cancel()
+      if (response.status === 429)
+        throw new Problem('The mail provider is busy. Wait a moment before retrying.', 429)
+    }
+  } catch (error) {
+    if (error instanceof Problem) throw error
+  }
+  throw new Problem(
+    'Sending could not be confirmed. Retry the unchanged reply or check the provider log before composing a new one.',
+    502,
+  )
+}
+
+async function send(
+  box: Mailbox,
+  env: Provider,
+  key: string,
+  id: string,
+  input: Record<string, unknown>,
+) {
+  const { body, requestId, to } = input
+  if (
+    !uuid(requestId) ||
+    !validEmail(to) ||
+    to.toLowerCase() === box.address ||
+    typeof body !== 'string' ||
+    !body.trim() ||
+    body.length > 5000 ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)
+  )
+    throw new Problem('Check the recipient and enter a reply of up to 5,000 characters.')
+  const { db, owner, address } = box
+  const find = async () =>
+    (await db
+      .prepare('SELECT * FROM inbox_replies WHERE owner_id=? AND mailbox=? AND request_id=?')
+      .bind(owner, address, requestId)
+      .first()) as StoredReply | null
+  const check = (row: StoredReply) => {
+    if (row.message_id !== id || row.recipient !== to || row.body !== body.trim())
+      throw new Problem(
+        'This request already belongs to another reply. Open the message again.',
+        409,
+      )
+    if (!row.sent_at && Date.now() - row.created_at > 23 * 3600_000)
+      throw new Problem(
+        'The safe retry period ended. Check the provider log before sending another reply.',
+        409,
+      )
+  }
+  const existing = await find()
+  if (existing) {
+    check(existing)
+    if (existing.sent_at) return reply(existing)
+  }
+  // Re-read server-side. Client fields can confirm a destination, never set it.
+  const message = await getInbound(key, address, id)
+  if (!message.replyTo || message.replyTo !== to)
+    throw new Problem(
+      'The reply address is unavailable or has changed. Refresh and review it again.',
+    )
+  await db
+    .prepare(
+      'INSERT OR IGNORE INTO inbox_replies (owner_id,mailbox,request_id,message_id,recipient,body,created_at) VALUES (?,?,?,?,?,?,?)',
+    )
+    .bind(owner, address, requestId, id, to, body.trim(), Date.now())
+    .run()
+  const reserved = await find()
+  if (!reserved) throw new Problem('Could not save the reply. Try again.', 503)
+  check(reserved)
+  if (reserved.sent_at) return reply(reserved)
+  // One durable reservation and one provider idempotency key per reviewed
+  // draft. Ambiguous failures are safe to retry inside the provider window.
+  const receipt = await dispatch(env, message, reserved)
+  await db
+    .prepare(
+      'UPDATE inbox_replies SET sent_at=?, receipt=? WHERE owner_id=? AND mailbox=? AND request_id=? AND sent_at IS NULL',
+    )
+    .bind(Date.now(), receipt, owner, address, requestId)
+    .run()
+  const sent = await find()
+  if (!sent?.sent_at) throw new Problem('Check the provider log before sending another reply.', 503)
+  return reply(sent)
+}
+
+export async function inbox(
+  request: Request,
+  env: InboxEnv & Provider & { DB: Database },
+  owner: string,
+) {
+  if (!env.ACHIEVA_INBOX_OWNER)
+    throw new Problem('The inbox is not connected in this workspace.', 503)
+  if (owner !== env.ACHIEVA_INBOX_OWNER)
+    throw new Problem('This inbox is private to its owner.', 403)
+  if (!configured(env))
+    throw new Problem('Configure a verified Achieva sender before using the inbox.', 503)
+  const box = { owner, address: senderAddress(env), db: env.DB, env }
+  const url = new URL(request.url)
+  const [, , , id, action, ...extra] = url.pathname.split('/')
+  if (extra.length || (action !== undefined && !['read', 'reply'].includes(action)))
+    throw new Problem('Unknown endpoint.', 404)
+  if (request.method !== (action || id === 'connect' ? 'POST' : 'GET'))
+    throw new Problem('Unsupported method.', 405)
+  if (id === 'connection' && !action) return connectionStatus(box)
+  if (id === 'connect' && !action) return connect(box, (await payload(request, ['key'], 512)).key)
+  if (id !== undefined && !uuid(id)) throw new Problem('Invalid message ID.', 400)
+  const key = await readKey(box)
+  if (!id) return list(box, key, url.searchParams.get('after') ?? undefined)
+  if (action === 'reply')
+    return send(box, env, key, id, await payload(request, ['body', 'requestId', 'to'], 32_768))
+  if (action === 'read') {
+    await payload(request, [], 64)
+    // This is only an owner-private local flag. It does not grant access to
+    // content, mark anything at Resend or require a second provider read.
+    await box.db
+      .prepare(
+        'INSERT OR IGNORE INTO inbox_reads (owner_id,mailbox,message_id,opened_at) VALUES (?,?,?,?)',
+      )
+      .bind(owner, box.address, id, Date.now())
+      .run()
+    return { ok: true }
+  }
+  return detail(box, key, id)
+}
