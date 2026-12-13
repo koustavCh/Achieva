@@ -140,7 +140,7 @@ export type Workspace = State & {
   retryMail: (id: string) => Promise<boolean>
   save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
   busy: boolean
-  navigate: (path: string) => void
+  navigate: (path: string, mode?: 'opt-in-roster') => void
   notify: (message: string) => void
   switchView: (view: View, studentId?: string) => void
 }

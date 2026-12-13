@@ -12,6 +12,8 @@ import { workspaceUpdate } from './academic/workspace-update'
 import {
   workspaceRoute,
   newWorkspaceEntry,
+  optInEntries,
+  optInReturnScope,
   searchTask,
   searchResults,
 } from './academic/workspace-navigation'
@@ -596,14 +598,17 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const view: View = state?.profile.role === 'student' || preview ? 'student' : 'instructor'
   const [activeId, setActive] = useState(() => readChoice('ach-student') || '')
   const [filters, setFilters] = useState<Record<string, CourseScope>>(() => {
+    let stored: Record<string, CourseScope> = {}
     try {
       const raw: unknown = JSON.parse(sessionStorage.getItem('ach-course-filters') || '{}')
-      return raw && typeof raw === 'object' && !Array.isArray(raw)
-        ? (raw as Record<string, CourseScope>)
-        : {}
+      if (raw && typeof raw === 'object' && !Array.isArray(raw))
+        stored = raw as Record<string, CourseScope>
     } catch {
-      return {}
+      /* The current history entry can still restore a roster visit on reload. */
     }
+    const entry = history.state?.optInVisit
+    const restored = optInReturnScope(entry?.id, entry)
+    return restored ? { ...stored, instructor: restored } : stored
   })
   const [toast, setToast] = useState(''),
     [error, setError] = useState('')
@@ -671,6 +676,16 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     [filters, scopeKey, available, view],
   )
   const courseId = scope.ids.length === 1 ? scope.ids[0] : 'all'
+  const optInVisit = useRef<string | undefined>(history.state?.optInVisit?.id)
+  useLayoutEffect(() => {
+    if (!state) return
+    const entry = view === 'instructor' ? history.state?.optInVisit : undefined
+    optInVisit.current = entry?.id
+    if (entry?.id) {
+      // Remember changes made on either side, without storing recipient checks or drafts.
+      history.replaceState({ ...history.state, optInVisit: { id: entry.id, scope } }, '')
+    }
+  }, [route, visit, view, scope, !!state])
   function setScope(next: CourseScope) {
     setFilters((prev) => ({
       ...prev,
@@ -749,6 +764,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   useEffect(() => {
     void load()
     const pop = () => {
+      const restore = optInReturnScope(optInVisit.current, history.state?.optInVisit)
+      if (restore) setFilters((prev) => ({ ...prev, instructor: restore }))
       setRoute(current())
       setVisit((v) => v + 1)
     }
@@ -762,10 +779,17 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     const timer = setTimeout(() => setToast(''), 4200)
     return () => clearTimeout(timer)
   }, [toast])
-  function navigate(p: string) {
+  function navigate(p: string, mode?: 'opt-in-roster') {
     if (newWorkspaceEntry(p, current())) {
       if (p === route) setVisit((v) => v + 1)
-      history.pushState({}, '', p)
+      if (mode === 'opt-in-roster' && view === 'instructor' && p === '/students') {
+        const trip = optInEntries(scope)
+        history.replaceState({ ...history.state, optInVisit: trip.emails }, '')
+        history.pushState({ optInVisit: trip.students }, '', p)
+        setScope(unrestricted)
+      } else {
+        history.pushState({}, '', p)
+      }
     }
     setRoute(current())
     window.scrollTo(0, 0)

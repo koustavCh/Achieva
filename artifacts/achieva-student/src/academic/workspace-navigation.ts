@@ -1,6 +1,30 @@
 import { searchKey } from './student-identity.ts'
 import { taskDescription } from './task-details.ts'
 import { localInput, type Task, type View } from './types.ts'
+import { unrestricted, type CourseScope } from './course-scope.ts'
+
+// Only the opt-in shortcut deliberately changes courses while navigating.
+// Pair the two history entries so ordinary tab changes keep sharing one filter.
+export function optInEntries(scope: CourseScope) {
+  const id = crypto.randomUUID()
+  return {
+    emails: { id, scope },
+    students: { id, scope: unrestricted },
+  }
+}
+
+export function optInReturnScope(previousId: string | undefined, entry: unknown) {
+  const saved = entry as { id?: string; scope?: CourseScope } | null
+  if (typeof previousId !== 'string' || !previousId || saved?.id !== previousId) return
+  const scope = saved.scope
+  if (
+    !Array.isArray(scope?.ids) ||
+    !scope.ids.every((id) => typeof id === 'string' && id.length > 0) ||
+    (scope.match !== 'any' && scope.match !== 'all')
+  )
+    return
+  return { ids: scope.ids, match: scope.match }
+}
 
 // Keep course detail paths and existing aliases working. An address that belongs
 // to another view must not survive beside a fallback Overview or on refresh.

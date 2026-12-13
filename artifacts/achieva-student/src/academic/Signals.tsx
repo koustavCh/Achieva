@@ -942,13 +942,7 @@ export function Emails() {
             courses.
           </p>
         </div>
-        <button
-          className="btn"
-          onClick={() => {
-            setCourseId('all')
-            navigate('/students')
-          }}
-        >
+        <button className="btn" onClick={() => navigate('/students', 'opt-in-roster')}>
           <Users size={16} />
           {optedIn} opted in overall
         </button>

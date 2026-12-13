@@ -3,10 +3,58 @@ import { test } from 'node:test'
 import {
   workspaceRoute,
   newWorkspaceEntry,
+  optInEntries,
+  optInReturnScope,
   searchTask,
   searchResults,
 } from './workspace-navigation.ts'
 import { readSignalList } from './signal-list.ts'
+import { normalizeScope, unrestricted } from './course-scope.ts'
+import { emptyFilters, readMailList } from './mail-list.ts'
+
+test('the overall opt-in roster and the email review restore independent course selections', () => {
+  for (const scope of [
+    unrestricted,
+    { ids: ['bio'], match: 'any' },
+    { ids: ['bio', 'math'], match: 'any' },
+    { ids: ['bio', 'math'], match: 'all' },
+  ]) {
+    const trip = optInEntries(scope)
+    const filters = { ...emptyFilters, query: 'Olivia', statuses: ['Preview'] }
+    const order = 'Earliest deadline'
+    const previous = structuredClone({
+      optInVisit: trip.emails,
+      mailList: { filters, order, checked: ['student'], review: true },
+    })
+    assert.deepEqual(optInReturnScope(trip.students.id, previous.optInVisit), scope)
+    assert.deepEqual(readMailList(previous.mailList), { filters, order })
+    assert.deepEqual(optInReturnScope(trip.emails.id, trip.students), unrestricted)
+    const rosterScope = { ids: ['cs'], match: 'any' }
+    trip.students.scope = rosterScope
+    assert.deepEqual(optInReturnScope(trip.emails.id, trip.students), rosterScope)
+    assert.deepEqual(optInReturnScope(trip.students.id, previous.optInVisit), scope)
+  }
+})
+
+test('ordinary navigation, other visits and malformed history never overwrite shared filters', () => {
+  const { emails, students } = optInEntries({ ids: ['bio', 'math'], match: 'all' })
+  assert.equal(optInReturnScope(undefined, emails), undefined)
+  assert.equal(optInReturnScope(optInEntries(unrestricted).students.id, emails), undefined)
+  assert.equal(optInReturnScope(students.id, undefined), undefined)
+  for (const scope of [
+    null,
+    {},
+    { ids: 'bio' },
+    { ids: [null], match: 'any' },
+    { ids: [], match: 'bad' },
+  ])
+    assert.equal(optInReturnScope(students.id, { ...emails, scope }), undefined)
+  // The workspace rechecks membership against active courses on every visit.
+  assert.deepEqual(normalizeScope(optInReturnScope(students.id, emails), ['math']), {
+    ids: ['math'],
+    match: 'any',
+  })
+})
 
 const student = [
   ['/'],
