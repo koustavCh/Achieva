@@ -86,6 +86,55 @@ export function meetingProblem(meetings?: ClassMeeting[]): string {
   return ''
 }
 
+// The Worker validates the calendar alone. Only the browser knows which
+// local times its clock skips. Check actual weekdays, not every day in a range.
+export function localMeetingProblem(meetings: ClassMeeting[] = []) {
+  const today = Date.parse(localInput(new Date()).slice(0, 10))
+  const week = 7 * 86400000
+  // Keep the save check bounded even for open-ended or centuries-long schedules.
+  // Every occurrence is also checked when displayed, in the viewer's own zone.
+  const horizon = 106 * week
+  for (const [i, m] of meetings.entries()) {
+    const end = Date.parse(m.until ?? '9999-12-31')
+    const first = m.from
+      ? Date.parse(m.from)
+      : end < today
+        ? Math.max(Date.parse('0000-01-01'), end - horizon)
+        : today
+    const offset = (m.day + 8 - new Date(first).getUTCDay()) % 7
+    const last = Math.min(end, first + horizon)
+    for (let at = first + offset * 86400000; at <= last; at += week) {
+      const stamp = new Date(at).toISOString().slice(0, 10)
+      for (const time of [m.start, m.end]) {
+        const local = stamp + 'T' + time
+        if (localInput(new Date(local)) !== local)
+          return (
+            'Meeting ' +
+            (i + 1) +
+            ' · Local clocks skip ' +
+            time +
+            ' on ' +
+            stamp +
+            '. Choose another time or adjust the dates.'
+          )
+      }
+    }
+  }
+  return ''
+}
+
+// An existing meeting can be valid in the instructor's time zone but fall
+// in a clock gap for a student. Keep the real part of the interval visible.
+// If both endpoints are skipped, flag the first available slot for review.
+function localEndpoint(value: string) {
+  let at = Date.parse(value)
+  const skipped = localInput(new Date(at)) !== value
+  if (skipped) {
+    while (localInput(new Date(at - 60000)) > value) at -= 60000
+  }
+  return { at, skipped }
+}
+
 export function meetingsForDay(courses: Course[], date: Date) {
   const day = (date.getDay() + 6) % 7
   const stamp = localInput(date).slice(0, 10)
@@ -93,15 +142,20 @@ export function meetingsForDay(courses: Course[], date: Date) {
     if (c.archived) return []
     return meetingsForCourse(c).flatMap((m, i) => {
       if (m.day !== day || (m.from && stamp < m.from) || (m.until && stamp > m.until)) return []
-      const start = Date.parse(stamp + 'T' + m.start)
-      const finish = Date.parse(stamp + 'T' + m.end)
-      if (!(finish > start)) return []
+      const begin = stamp + 'T' + m.start
+      const end = stamp + 'T' + m.end
+      const first = localEndpoint(begin)
+      const last = localEndpoint(end)
+      const start = first.at
+      const finish =
+        last.at > start ? last.at : start + (Date.parse(end + 'Z') - Date.parse(begin + 'Z'))
+      const warning = first.skipped || last.skipped ? ' · Clock change, confirm class time' : ''
       return [
         {
           key: c.id + '-' + i + '-' + stamp,
           start,
           finish,
-          title: c.code + ' · ' + m.kind,
+          title: c.code + ' · ' + m.kind + warning,
           room: c.room?.trim() || sampleEvents.find((e) => e.courseId === c.id)?.room || '',
         },
       ]

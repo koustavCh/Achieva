@@ -1,4 +1,4 @@
-import { sectionNumber, termLabel, termOrder } from './course-identity.ts'
+import { matchesCourseQuery, termOrder } from './course-identity.ts'
 import { matchesStudent, type CourseScope } from './course-scope.ts'
 import { searchKey } from './student-identity.ts'
 import {
@@ -110,26 +110,7 @@ export function courseListOptions(saved: unknown, visit?: string) {
 export type CourseSummary = ReturnType<typeof courseSummary>
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 export function courseMatches(c: Course, query: string) {
-  const fields = searchKey(
-    [
-      c.code,
-      c.name,
-      c.instructor,
-      c.room,
-      termLabel(c),
-      'Section ' + c.section,
-      c.code.replace(/\s/g, ''),
-    ].join(' '),
-  )
-  const input = searchKey(query)
-  const code = searchKey(c.code)
-  // A literal course code such as SEC 101 takes precedence over section syntax.
-  const term = input === code || input.startsWith(code + ' ') ? input.slice(code.length) : input
-  for (const part of term.matchAll(/(?:^|\s)(?:section|sec)\s+(\S+)/g)) {
-    if (sectionNumber(part[1]) !== sectionNumber(c.section)) return false
-  }
-  const remaining = term.replace(/(?:^|\s)(?:section|sec)\s+\S+/g, ' ')
-  return remaining.split(' ').every((word) => fields.includes(word))
+  return matchesCourseQuery(c, searchKey(query), [c.instructor, c.room].join(' '))
 }
 
 export function compareCourses(

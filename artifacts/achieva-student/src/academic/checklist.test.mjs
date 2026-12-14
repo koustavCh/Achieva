@@ -12,8 +12,9 @@ const rows = ['Quiz', 'Lab', 'Exam', 'Other', 'Project', 'Assignment'].map((kind
 const risks = new Map(
   rows.map((t, i) => [t.id, { level: i > 2 ? 'High' : 'Low', probability: i / 6 }]),
 )
+const sections = new Map(['cs', 'bio'].map((code) => [code, { code, name: code, section: '01' }]))
 const run = (change, done = false) =>
-  taskResults(rows, { ...checklistDefaults, ...change }, now, (x) => x, risks, done)
+  taskResults(rows, { ...checklistDefaults, ...change }, now, sections, risks, done)
     .map((t) => t.id)
     .join('')
 test('combined checklist search, levels, date boundaries and types', () => {
@@ -36,4 +37,49 @@ test('all six checklist sort orders are deterministic and leave input unchanged'
     assert.equal(run({ order }), ids)
   }
   assert.equal(rows[0].id, '0')
+})
+
+import { deadline } from './grade-filters.ts'
+import { matchesDeadline } from './signal-deadline.ts'
+import { displayCourses, matchesCourseQuery } from './course-identity.ts'
+
+test('open work due today matches Risk and Gradebook at the deadline and local midnight', () => {
+  const at = +new Date(2026, 11, 13, 15)
+  const midnight = +new Date(2026, 11, 14)
+  const tasks = [at - 1, at, at + 1, midnight - 1, midnight].map((due, i) => ({
+    ...rows[i],
+    due: new Date(due).toISOString(),
+  }))
+  const filter = (when, done = false) =>
+    taskResults(tasks, { ...checklistDefaults, when }, at, sections, risks, done)
+  const today = filter('today')
+  assert.deepEqual(today, tasks.slice(2, 4))
+  assert.deepEqual(
+    today,
+    tasks.filter((t) => deadline(Date.parse(t.due), at) === 'Due today'),
+  )
+  assert.deepEqual(
+    today,
+    tasks.filter((t) => matchesDeadline(Date.parse(t.due), true, at, 'today')),
+  )
+  assert.deepEqual(filter('late'), tasks.slice(0, 2))
+  assert.deepEqual(filter('today', true), tasks.slice(0, 4))
+})
+
+test('task searches use the enrollment section and term even without a visible sibling', () => {
+  const course = { id: 'cs', code: 'CS 301', section: '01', name: 'Algorithms' }
+  const other = { ...course, id: 'bio', section: '02' }
+  for (const courses of [[course], displayCourses([course, other])]) {
+    const map = new Map(courses.map((c) => [c.id, c]))
+    for (const query of ['CS 301 section 01', 'cs301 sec 1', 'section 001 algorithms']) {
+      const tasks = taskResults(rows, { ...checklistDefaults, query }, now, map, risks, false)
+      assert.deepEqual(
+        tasks.map((t) => t.id),
+        ['0', '2', '4'],
+      )
+    }
+  }
+  const fall = { ...course, semester: 'Fall', year: 2026 }
+  assert.equal(matchesCourseQuery(fall, 'cs 301 section 1 fall 2027', 'quiz dec 2027'), false)
+  assert.equal(matchesCourseQuery(fall, 'cs 301 section 1 fall 2026', 'quiz dec 2027'), true)
 })

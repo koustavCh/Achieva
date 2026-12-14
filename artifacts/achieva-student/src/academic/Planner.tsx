@@ -36,6 +36,7 @@ import {
   deadlineWarning,
   sessionDetails,
   sessionWhen,
+  timeReferences,
 } from './planner-time'
 import { courseLabels, signalTaskLabels } from './signal-task-labels'
 import { taskQualifier } from './task-details'
@@ -86,7 +87,9 @@ function useTaskLabels({ tasks, courses }: Data) {
 }
 
 function useClock() {
-  const [now, setNow] = useState(Date.now)
+  // The workspace re-renders at exact task deadlines. Read that instant on
+  // every render and keep a heartbeat for personal alerts between deadlines.
+  const [, setNow] = useState(Date.now)
   useEffect(() => {
     const tick = () => setNow(Date.now())
     const timer = window.setInterval(tick, 15000)
@@ -96,7 +99,7 @@ function useClock() {
       window.removeEventListener('focus', tick)
     }
   }, [])
-  return now
+  return Date.now()
 }
 
 function setRead(draft: Data, sid: string, item: AlertItem, read: boolean) {
@@ -161,6 +164,9 @@ function EditItem({ student, editor, close }: EditorProps) {
   const related = plan && linkedReminder(data, plan)
   const names = courseLabels(data.courses)
   const sourcePlan = reminder && data.plans.find((p) => isPlanReminder(p, reminder))
+  const reminderRef = reminder
+    ? timeReferences(data.reminders.filter((r) => r.studentId === student.id)).get(reminder.id)
+    : undefined
   const originalTime = plan?.start ?? reminder?.at
   const identity = plan
     ? sessionDetails(
@@ -201,7 +207,7 @@ function EditItem({ student, editor, close }: EditorProps) {
     return localInput(next)
   })
   const [minutes, setMinutes] = useState(String(plan?.minutes ?? 45))
-  const [lead, setLead] = useState(related && plan ? 'keep' : 'none')
+  const [chosenLead, setLead] = useState<string>()
   const [repeat, setRepeat] = useState<'none' | 'daily' | 'weekly'>('none')
   const [occurrences, setOccurrences] = useState('4')
   const [apply, setApply] = useState('this')
@@ -217,6 +223,8 @@ function EditItem({ student, editor, close }: EditorProps) {
     Number.isInteger(+minutes) &&
     +minutes >= 1 &&
     +minutes <= maxStudyMinutes
+  // Only the default depends on scope. A deliberate interval or removal survives scope changes.
+  const lead = chosenLead ?? (related || apply === 'following' ? 'keep' : 'none')
   const delta =
     lead === 'keep'
       ? related && plan
@@ -251,13 +259,7 @@ function EditItem({ student, editor, close }: EditorProps) {
   const applyControl = plan && following.length > 1 && (
     <label className="field">
       Apply to
-      <select
-        value={apply}
-        onChange={(e) => {
-          setApply(e.target.value)
-          if (!related && !editor.remove) setLead(e.target.value === 'following' ? 'keep' : 'none')
-        }}
-      >
+      <select value={apply} onChange={(e) => setApply(e.target.value)}>
         <option value="this">This session only</option>
         <option value="following">
           This and following unfinished sessions ({following.length})
@@ -378,6 +380,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                 <>
                   <br />
                   {names.get(reminder.courseId ?? '') ?? 'Personal'} · {sessionWhen(reminder.at)}
+                  {reminderRef}
                 </>
               )}
               {task && (
@@ -394,6 +397,12 @@ function EditItem({ student, editor, close }: EditorProps) {
         ) : (
           <>
             {plan && <p className="session-original">Saved session · {identity}</p>}
+            {reminder && (
+              <p className="session-original">
+                Saved alert · {sessionWhen(reminder.at)}
+                {reminderRef}
+              </p>
+            )}
             <label className="field">
               Title
               <input
@@ -520,7 +529,10 @@ function EditItem({ student, editor, close }: EditorProps) {
             {planMode && (
               <label className="field">
                 In-app alert
-                <select value={lead} onChange={(e) => setLead(e.target.value)}>
+                <select
+                  value={lead}
+                  onChange={(e) => setLead(e.target.value === 'keep' ? undefined : e.target.value)}
+                >
                   {(related || apply === 'following') && (
                     <option value="keep">
                       {apply === 'following'
@@ -877,15 +889,8 @@ function PlanPage({ student }: { student: Student }) {
   }
   const riskMap = new Map(risks.filter((r) => r.studentId === sid).map((r) => [r.taskId, r]))
   const base = tasks.filter((t) => marked.includes(t.id) === tasksDone)
-  const descriptions = new Map(visible.map((c) => [c.id, [c.code, c.name, c.section].join(' ')]))
-  const todo = taskResults(
-    base,
-    filters,
-    now,
-    (cid) => descriptions.get(cid) ?? '',
-    riskMap,
-    tasksDone,
-  )
+  const sections = new Map(visible.map((c) => [c.id, c]))
+  const todo = taskResults(base, filters, now, sections, riskMap, tasksDone)
   const refined = filters.types.length + filters.levels.length + Number(filters.when !== 'all')
   const changed = refined || filters.query || filters.order !== 'soon'
   const reset = () => setFilters(checklistDefaults)
@@ -916,8 +921,8 @@ function PlanPage({ student }: { student: Student }) {
       )}
       {!courses.length ? (
         <Empty
-          title="No courses yet"
-          detail="You can make study plans after enrolling in a course."
+          title="No active courses"
+          detail="Study plans and tasks will appear here when you have an active course."
         />
       ) : (
         <div className="study-layout">
@@ -1347,6 +1352,10 @@ function AlertPage({ student }: { student: Student }) {
   const { editor, setEditor, dismiss, invalidLink } = useEditor('reminder', student)
   const now = useClock()
   const taskLabel = useTaskLabels(data)
+  const reminderRefs = useMemo(
+    () => timeReferences(data.reminders.filter((r) => r.studentId === sid)),
+    [data.reminders, sid],
+  )
   const items = alertsFor(data, sid, risks, now).filter(
     (a) => !a.courseId || includesCourse(scope, a.courseId),
   )
@@ -1404,6 +1413,13 @@ function AlertPage({ student }: { student: Student }) {
             ? taskLabel(task).course
             : data.courses.find((c) => c.id === item.courseId)?.code
           const actionName = item.title + (task ? taskLabel(task).qualifier : '')
+          const alarmTime = r ? sessionWhen(r.at) + (reminderRefs.get(r.id) ?? '') : ''
+          const actionTime = r
+            ? ' · ' +
+              (task && taskLabel(task).qualifier ? '' : (course ?? 'Personal') + ' · ') +
+              alarmTime +
+              (task && !item.title.includes(task.title) ? ' · ' + task.title : '')
+            : ''
           const kind =
             item.type === 'risk'
               ? 'High risk · Demo estimate'
@@ -1436,7 +1452,7 @@ function AlertPage({ student }: { student: Student }) {
                 <strong>{item.title}</strong>
                 <small>
                   {r ? '' : 'Due '}
-                  {task && !r ? taskLabel(task).due : dateLabel(item.at)}
+                  {r ? alarmTime : task && taskLabel(task).due}
                   {r && task && (
                     <>
                       {r.title !== task.title ? ' · ' + task.title : ''}
@@ -1468,7 +1484,7 @@ function AlertPage({ student }: { student: Student }) {
                 )}
                 {!item.later && (
                   <Tool
-                    label={'Mark ' + actionName + (item.read ? ' unread' : ' read')}
+                    label={'Mark ' + actionName + (item.read ? ' unread' : ' read') + actionTime}
                     onClick={() =>
                       void save(
                         (d) => setRead(d, sid, item, !item.read),
@@ -1482,13 +1498,13 @@ function AlertPage({ student }: { student: Student }) {
                 {r && (
                   <>
                     <Tool
-                      label={'Edit ' + actionName}
+                      label={'Edit ' + actionName + actionTime}
                       onClick={() => setEditor({ type: 'reminder', item: r })}
                     >
                       <Pencil />
                     </Tool>
                     <Tool
-                      label={'Delete ' + actionName}
+                      label={'Delete ' + actionName + actionTime}
                       danger
                       onClick={() => setEditor({ type: 'reminder', item: r, remove: true })}
                     >

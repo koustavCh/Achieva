@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { sessionWhen } from './planner-time.ts'
 import { taskDescription } from './task-details.ts'
 
 // Render the actual components without a browser or a development server.
@@ -100,7 +101,7 @@ test('planner and alert actions disambiguate assessments even after an identical
     assert.ok(planner.includes('BIO 115 · Quiz · ' + detail + '</small>'))
     assert.ok(planner.includes('<small class="">' + detail + '</small>'))
     assert.ok(inbox.includes('aria-label="Make a plan for ' + key + '"'))
-    assert.ok(inbox.includes('aria-label="Edit Study for ' + key + '"'))
+    assert.ok(inbox.includes('aria-label="Edit Study for ' + key + ' · ' + sessionWhen(due) + '"'))
   }
   t.mock.timers.tick(1)
   const atDeadline = render(Planner)
@@ -244,4 +245,45 @@ test('Student Overview presents four shortcuts, all assessment types and separat
   assert.ok(html.includes('Past due · 1'))
   assert.ok(past.includes('Just due') && !past.includes('Future work'))
   assert.ok(future.includes('Future work') && !future.includes('Just due'))
+})
+
+test('Overview and Alerts distinguish a series across years and identical slots', (t) => {
+  globalThis.window = { location: { search: '' } }
+  t.after(() => {
+    delete globalThis.window
+  })
+  const sessions = [2026, 2027, 2027].map((year, i) => ({
+    ...plans[0],
+    id: i + '-test-same',
+    start: year + '-12-15T15:00:00Z',
+    seriesId: 'repeat',
+  }))
+  const data = {
+    students: [student],
+    courses: [course],
+    tasks,
+    plans: sessions,
+    grades: [],
+    completed: {},
+    dismissed: [],
+    reminders: sessions.map((p) => ({ ...p, id: 'plan-' + p.id, at: p.start, read: false })),
+  }
+  const value = { data, student, view: 'student', risks: [], scope: { ids: [], match: 'any' } }
+  const overview = renderOverview(sessions, [course], tasks)
+  const alerts = renderToStaticMarkup(
+    createElement(Context.Provider, { value }, createElement(Alerts)),
+  )
+  for (const [html, action] of [
+    [overview, 'Complete'],
+    [alerts, 'Edit'],
+    [alerts, 'Delete'],
+  ]) {
+    const labels = Array.from(html.matchAll(/aria-label="([^"]+)"/g), (m) => m[1]).filter((s) =>
+      s.startsWith(action + ' Study for Reading quiz'),
+    )
+    assert.equal(labels.length, 3)
+    assert.equal(new Set(labels).size, 3)
+    for (const p of sessions)
+      assert.ok(labels.some((label) => label.includes(sessionWhen(p.start))))
+  }
 })

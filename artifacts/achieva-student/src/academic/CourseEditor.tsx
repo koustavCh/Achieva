@@ -2,7 +2,12 @@ import { identityProblem, semesters, termLabel } from './course-identity'
 import { useState } from 'react'
 import { ChevronDown, Plus, Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { id, type ClassMeeting, type Course } from './types'
-import { meetingDays, meetingProblem, meetingsForCourse } from './class-meetings'
+import {
+  localMeetingProblem,
+  meetingDays,
+  meetingProblem,
+  meetingsForCourse,
+} from './class-meetings'
 import './class-meetings.css'
 import { useWorkspace, Modal } from './workspace'
 import { sectionDependencies, removeEmptyCourse } from './course-records'
@@ -95,7 +100,9 @@ export function CourseEditor({
       return setError('Complete all course fields.')
     const issue = identityProblem(record, catalog.courses)
     if (issue) return setError(issue)
-    const scheduleIssue = meetingProblem(record.meetings)
+    const scheduleIssue =
+      meetingProblem(record.meetings) ||
+      (record.meetings !== original?.meetings && localMeetingProblem(record.meetings))
     if (scheduleIssue) {
       setOpen(true)
       return setError(scheduleIssue)

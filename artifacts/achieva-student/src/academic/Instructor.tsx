@@ -36,7 +36,7 @@ import { normalizedEmail, validEmail, hasEmailConsent } from './student-email'
 import { rosterRows } from './roster'
 import { readSort, StudentSort } from './StudentSort'
 import { CourseFilter } from './CourseFilter'
-import { dropEnrollment } from './enrollment'
+import { clearTaskReads, dropEnrollment, resetEnrollment } from './enrollment'
 import {
   readGradeLink,
   readStudentLink,
@@ -376,11 +376,7 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
       (d) => {
         if (original) {
           if (removed.length) dropEnrollment(d, student.id, removed)
-          // Earlier versions kept memberships after a student left a course.
-          for (const cid of added) {
-            delete d.preferences[student.id + ':circle:' + cid]
-            delete d.preferences[student.id + ':favorite:' + cid]
-          }
+          resetEnrollment(d, student.id, added)
           d.students = d.students.map((s) => (s.id === student.id ? student : s))
         } else d.students.push(student)
       },
@@ -1073,13 +1069,11 @@ function TaskEditor({
           if (original) d.tasks = d.tasks.map((t) => (t.id === task.id ? updated : t))
           else d.tasks.push(updated)
           if (excluded.length) {
-            const stale = new Set(
-              excluded.flatMap((s) => [
-                'due:' + s.id + ':' + task.id,
-                'risk:' + s.id + ':' + task.id,
-              ]),
+            clearTaskReads(
+              d,
+              excluded.map((s) => s.id),
+              [task.id],
             )
-            d.dismissed = d.dismissed.filter((key) => !stale.has(key))
           }
         },
         original ? 'Task updated' : 'Task added',
@@ -1675,8 +1669,10 @@ export function Gradebook() {
           unlinkDeletedTask(d, t.id)
           for (const student of Object.keys(d.completed))
             d.completed[student] = d.completed[student].filter((task) => task !== t.id)
-          d.dismissed = d.dismissed.filter(
-            (k) => !((k.startsWith('risk:') || k.startsWith('due:')) && k.endsWith(':' + t.id)),
+          clearTaskReads(
+            d,
+            d.students.map((s) => s.id),
+            [t.id],
           )
         }, 'Task deleted')
         if (ok)

@@ -1,4 +1,4 @@
-import { localInput, type Plan } from './types.ts'
+import { localInput, type Plan, type Reminder } from './types.ts'
 import { searchKey } from './student-identity.ts'
 
 // The native datetime picker omits the UTC offset and seconds. Preserve the
@@ -27,35 +27,46 @@ export function sessionWhen(iso: string) {
   })
 }
 
-// Use the entire learner's list so filtering the calendar cannot remove a
-// reference. Add a short unique suffix when two sessions share a time slot.
+// Derive references before applying view filters, so filtering or finishing one
+// occurrence never changes which record a repeated title identifies.
+export function timeReferences(items: (Plan | Reminder)[]) {
+  const slots = new Map<string, string[]>()
+  for (const item of items) {
+    const when = 'start' in item ? item.start : item.at
+    const slot = JSON.stringify([
+      searchKey(item.title),
+      item.courseId,
+      item.taskId,
+      Math.floor(Date.parse(when) / 60000),
+    ])
+    if (!slots.has(slot)) slots.set(slot, [])
+    slots.get(slot)!.push(item.id)
+  }
+  const refs = new Map<string, string>()
+  for (const ids of slots.values()) {
+    if (ids.length < 2) continue
+    for (const id of ids) {
+      let length = 6
+      while (
+        length < id.length &&
+        ids.some((other) => other !== id && other.slice(-length) === id.slice(-length))
+      )
+        length++
+      refs.set(id, ' · Ref ' + id.slice(-length))
+    }
+  }
+  return refs
+}
+
 export function sessionDetails(plans: Plan[], courses: Map<string, string>) {
   const counts = new Map<string, number>()
-  const slots = new Map<string, string[]>()
-  function slot(p: Plan) {
-    return JSON.stringify([
-      searchKey(p.title),
-      p.courseId,
-      p.taskId,
-      Math.floor(Date.parse(p.start) / 60000),
-    ])
-  }
+  const refs = timeReferences(plans)
   for (const p of plans) {
     const title = searchKey(p.title)
     counts.set(title, (counts.get(title) ?? 0) + 1)
-    const key = slot(p)
-    if (!slots.has(key)) slots.set(key, [])
-    slots.get(key)!.push(p.id)
   }
   return (plan: Plan, force = false) => {
     if (!force && counts.get(searchKey(plan.title)) === 1) return ''
-    const ids = slots.get(slot(plan)) ?? []
-    let length = 6
-    while (
-      length < plan.id.length &&
-      ids.some((id) => id !== plan.id && id.slice(-length) === plan.id.slice(-length))
-    )
-      length++
     return (
       (courses.get(plan.courseId) ?? plan.courseId) +
       ' · ' +
@@ -63,7 +74,7 @@ export function sessionDetails(plans: Plan[], courses: Map<string, string>) {
       ' · ' +
       plan.minutes +
       ' min' +
-      (ids.length > 1 ? ' · Ref ' + plan.id.slice(-length) : '')
+      (refs.get(plan.id) ?? '')
     )
   }
 }

@@ -1,6 +1,34 @@
 import { removePlans } from './plan-actions.ts'
 import type { Data } from './types.ts'
 
+// Neither identifier is safe to split on ":" or match by suffix.
+export function clearTaskReads(d: Data, students: string[], tasks: Iterable<string>) {
+  if (!d.dismissed.length || !students.length) return
+  const dismissed = new Set(d.dismissed)
+  for (const tid of tasks) {
+    for (const sid of students) {
+      dismissed.delete('risk:' + sid + ':' + tid)
+      dismissed.delete('due:' + sid + ':' + tid)
+    }
+  }
+  d.dismissed = d.dismissed.filter((key) => dismissed.has(key))
+}
+
+// A previous version could leave a read receipt behind after withdrawal.
+export function resetEnrollment(d: Data, sid: string, courses: string[]) {
+  if (!courses.length) return
+  for (const cid of courses) {
+    delete d.preferences[sid + ':circle:' + cid]
+    delete d.preferences[sid + ':favorite:' + cid]
+  }
+  if (d.dismissed.length)
+    clearTaskReads(
+      d,
+      [sid],
+      d.tasks.filter((t) => courses.includes(t.courseId)).map((t) => t.id),
+    )
+}
+
 export function dropEnrollment(d: Data, sid: string, removed: string[], all = false) {
   const taskIds = new Set(d.tasks.filter((t) => removed.includes(t.courseId)).map((t) => t.id))
   d.grades = d.grades.filter((g) => g.studentId !== sid || (!all && !taskIds.has(g.taskId)))
@@ -10,11 +38,7 @@ export function dropEnrollment(d: Data, sid: string, removed: string[], all = fa
       r.studentId !== sid ||
       (!all && !removed.includes(r.courseId ?? '') && !taskIds.has(r.taskId ?? '')),
   )
-  d.dismissed = d.dismissed.filter(
-    (k) =>
-      !(k.startsWith('risk:' + sid + ':') || k.startsWith('due:' + sid + ':')) ||
-      (!all && !taskIds.has(k.split(':').pop()!)),
-  )
+  clearTaskReads(d, [sid], all ? d.tasks.map((t) => t.id) : taskIds)
   if (all) {
     delete d.completed[sid]
     for (const key of Object.keys(d.preferences))
@@ -54,8 +78,7 @@ export function changeEnrollment(
     s.courseIds.push(cid)
     if (!includePast) s.enrolledAt = { ...s.enrolledAt, [cid]: now }
     else if (s.enrolledAt) delete s.enrolledAt[cid]
-    delete d.preferences[sid + ':circle:' + cid]
-    delete d.preferences[sid + ':favorite:' + cid]
+    resetEnrollment(d, sid, [cid])
   }
   for (const sid of dropping) {
     const s = students.get(sid)!

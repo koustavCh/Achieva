@@ -1,5 +1,7 @@
 import { searchKey } from './student-identity.ts'
-import type { Risk, Task } from './types.ts'
+import { matchesCourseQuery } from './course-identity.ts'
+import { matchesDeadline } from './signal-deadline.ts'
+import type { Course, Risk, Task } from './types.ts'
 export const taskOrders = {
   soon: 'Earliest due',
   late: 'Latest due',
@@ -26,12 +28,13 @@ export function taskResults(
   tasks: Task[],
   filters: typeof checklistDefaults,
   now: number,
-  code: (id: string) => string,
+  sections: ReadonlyMap<string, Course>,
   risks: Map<string, Risk>,
   done: boolean,
 ) {
   const { order, types, levels, when } = filters
-  const words = searchKey(filters.query).split(' ')
+  const query = searchKey(filters.query)
+  const code = (id: string) => sections.get(id)?.code ?? ''
   const today = new Date(now).toDateString()
   const end = now + 7 * 86400_000
   const due = (t: Task) => Date.parse(t.due)
@@ -41,11 +44,18 @@ export function taskResults(
     if (types.length && !types.includes(t.kind)) return false
     if (!done && levels.length && !levels.includes(risks.get(t.id)?.level ?? '')) return false
     if (when === 'late' && !done && time > now) return false
-    if (when === 'today' && new Date(time).toDateString() !== today) return false
+    // Keep the historical date filter on completed tasks. Open work uses the
+    // same deadline boundary as Risk signals and Gradebook.
+    if (
+      when === 'today' &&
+      (done ? new Date(time).toDateString() !== today : !matchesDeadline(time, true, now, 'today'))
+    )
+      return false
     if (when === 'week' && (time <= now || time > end)) return false
     if (when === 'future' && time <= end) return false
-    const key = searchKey([t.title, t.kind, code(t.courseId)].join(' '))
-    return words.every((word) => key.includes(word))
+    if (!query) return true
+    const course = sections.get(t.courseId)
+    return !!course && matchesCourseQuery(course, query, t.title + ' ' + t.kind)
   })
   return matches.sort((a, b) => {
     const delta = due(a) - due(b)

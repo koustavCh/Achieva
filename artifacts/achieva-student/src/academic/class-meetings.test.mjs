@@ -1,7 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
-import { meetingProblem, meetingsForDay, meetingsForCourse } from './class-meetings.ts'
+import {
+  localMeetingProblem,
+  meetingProblem,
+  meetingsForDay,
+  meetingsForCourse,
+} from './class-meetings.ts'
 import { workspaceUpdate } from './workspace-update.ts'
 import { scheduleIssues } from './planner-conflicts.ts'
 
@@ -129,4 +134,62 @@ test('instructor edits reach student planner and conflict detection, students ca
     () => applyStudentChanges(saved, 'st-01', { fields: { courses: [] }, grades: [] }),
     /Only your own study records/,
   )
+})
+
+test('class times in a local clock gap are flagged on save without losing existing meetings', () => {
+  const prior = process.env.TZ
+  try {
+    process.env.TZ = 'America/New_York'
+    const sunday = {
+      ...meeting,
+      day: 6,
+      start: '02:30',
+      end: '03:30',
+      from: '2027-03-14',
+      until: '2027-03-14',
+    }
+    assert.equal(meetingProblem([sunday]), '')
+    for (const changes of [
+      {},
+      { start: '01:30', end: '02:15' },
+      { start: '02:10', end: '02:50' },
+      { from: '2027-02-01', until: '2027-05-01' },
+      { from: '2027-03-07', until: undefined },
+    ])
+      assert.match(
+        localMeetingProblem([{ ...sunday, ...changes }]),
+        /Local clocks skip .*2027-03-14/,
+      )
+    for (const changes of [
+      { start: '01:30' },
+      { from: '9999-12-01', until: undefined, start: '10:00', end: '11:00' },
+      { start: '03:00' },
+      { from: '2027-03-07', until: '2027-03-13' },
+      { from: '2027-03-15', until: '2027-03-21' },
+      { from: '2027-11-07', until: '2027-11-07', start: '01:30' },
+    ])
+      assert.equal(localMeetingProblem([{ ...sunday, ...changes }]), '')
+    const day = new Date(2027, 2, 14, 12)
+    const data = seedData()
+    const course = data.courses[0]
+    course.meetings = [sunday]
+    const [occurrence] = meetingsForDay([course], day)
+    assert.match(occurrence.title, /Clock change/)
+    assert.equal(occurrence.start, +new Date(2027, 2, 14, 3))
+    assert.equal(occurrence.finish, +new Date(2027, 2, 14, 3, 30))
+    const conflict = (minute) =>
+      scheduleIssues(data, data.students[0], [new Date(2027, 2, 14, 3, minute)], 15, []).some(
+        (i) => i.kind === 'Class' && i.detail.includes('Workshop'),
+      )
+    assert.equal(conflict(15), true)
+    assert.equal(conflict(30), false)
+    course.meetings = [{ ...sunday, end: '02:45' }]
+    assert.equal(conflict(0), true)
+    process.env.TZ = 'Etc/UTC'
+    assert.equal(localMeetingProblem([sunday]), '')
+    assert.doesNotMatch(meetingsForDay([course], day)[0].title, /Clock change/)
+  } finally {
+    if (prior === undefined) delete process.env.TZ
+    else process.env.TZ = prior
+  }
 })

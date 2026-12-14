@@ -27,6 +27,7 @@ import {
 import { CourseFilter } from './CourseFilter'
 import { studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
+import { sessionWhen, timeReferences } from './planner-time'
 import { setPlanDone } from './plan-actions'
 import { gradeEntryHint, pastDueTasks, percentShares, upcomingTasks } from './overview-data'
 import {
@@ -35,7 +36,6 @@ import {
   type Kind,
   isAssigned,
   rawScore,
-  dateLabel,
   type Risk,
   type Course,
   type Task,
@@ -206,7 +206,7 @@ function CourseAverages({
     grouped.get(task.courseId)!.push(pct)
   }
   return (
-    <Modal title="Course averages" onClose={onClose}>
+    <Modal refreshSafe title="Course averages" onClose={onClose}>
       <div className="overviewAverages">
         <div className="combinedGrade">
           <span>Average grade</span>
@@ -473,7 +473,7 @@ function RiskChart({ open }: { open: Risk[] }) {
         </button>
       </div>
       {info && (
-        <Modal title="How risk is calculated" onClose={() => setInfo(false)}>
+        <Modal refreshSafe title="How risk is calculated" onClose={() => setInfo(false)}>
           <div className="acSettings">
             <p>{MODEL_INFO}</p>
             <p>
@@ -584,7 +584,7 @@ function PastDue({ tasks }: { tasks: Task[] }) {
       </div>
       <TaskRows tasks={tasks.slice(0, 2)} />
       {expanded && (
-        <Modal title="Past due tasks" onClose={() => setExpanded(false)}>
+        <Modal refreshSafe title="Past due tasks" onClose={() => setExpanded(false)}>
           <div className="allDeadlines pastDueList">
             <p>Open a task to review its risk estimate or plan study time.</p>
             <TaskRows tasks={tasks} expanded />
@@ -639,7 +639,7 @@ function UpcomingList({
       ? courses[0].code + ' · ' + courses[0].name
       : courses.map((c) => c.code).join(', ') || 'All courses'
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal refreshSafe title={title} onClose={onClose}>
       <div className="allDeadlines">
         <p>
           {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'} · {courseLabel}
@@ -680,6 +680,10 @@ export function Overview() {
       (scope.match === 'all' ? 'In all ' : 'In any of ') + selected.length + ' courses'
   const watched = [...priority.values()].filter((r) => r.level !== 'Low').slice(0, 5)
   const courseNames = useMemo(() => courseLabels(data.courses), [data.courses])
+  const planRefs = useMemo(
+    () => timeReferences(data.plans.filter((p) => p.studentId === student?.id)),
+    [data.plans, student?.id],
+  )
   const plans = data.plans
     .filter(
       (p) =>
@@ -808,7 +812,8 @@ export function Overview() {
                 const context = linked
                   ? course + ' · ' + linked.title + taskQualifier(linked, data.tasks)
                   : course
-                const time = dateLabel(p.start) + ' · ' + p.minutes + ' min'
+                const time =
+                  sessionWhen(p.start) + ' · ' + p.minutes + ' min' + (planRefs.get(p.id) ?? '')
                 const start = Date.parse(p.start)
                 const status =
                   start > now

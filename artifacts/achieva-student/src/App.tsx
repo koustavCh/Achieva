@@ -646,7 +646,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       token,
       profile,
       version,
-      // Read-only risk panels can follow a posted grade. Never replace an editor's draft.
+      // Read-only panels can follow a posted grade. Never replace an editor's draft.
       editing: () => lock.current || !!document.querySelector('dialog[open]:not([data-refresh-safe])'),
       apply: (fresh) => {
         // Never merge stale data into a locally saved version. Keeping the

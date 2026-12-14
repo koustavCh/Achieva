@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dropEnrollment } from './enrollment.ts'
-import { linkedId, saveReminder } from './plan-actions.ts'
+import { changeEnrollment, clearTaskReads, dropEnrollment } from './enrollment.ts'
+import { alertsFor, linkedId, saveReminder } from './plan-actions.ts'
 
 function fixture() {
   return {
@@ -124,4 +124,35 @@ test('leaving courses removes only the corresponding study circles and favorites
   }
   dropEnrollment(d, 'one', ['cs', 'art'])
   assert.deepEqual(d.preferences, keep)
+})
+
+test('withdrawal and re-enrollment reopen alerts with historical IDs only for that section', () => {
+  const d = fixture()
+  const now = '2026-09-09T11:00:00Z'
+  d.students = [{ id: 'one', courseIds: ['cs', 'math'] }]
+  d.courses = [{ id: 'cs' }, { id: 'math' }]
+  d.tasks.push(
+    { id: 'old:task', courseId: 'cs', due: now },
+    { id: 'other:alg', courseId: 'math', due: now },
+  )
+  const keep = ['risk:one:calc', 'due:two:alg', 'due:one:other:alg', 'due:two:old:task']
+  const old = ['due:one:old:task', 'risk:one:old:task']
+  d.dismissed = [...keep, ...old]
+  const due = () => alertsFor(d, 'one', [], Date.parse(now)).find((a) => a.id === old[0])
+  assert.equal(due().read, true)
+  changeEnrollment(d, 'cs', [], ['one'], true, now)
+  assert.deepEqual(d.dismissed, keep)
+  assert.equal(due(), undefined)
+  // Simulate withdrawal on a previous release that left both receipts behind.
+  d.dismissed.push(...old)
+  changeEnrollment(d, 'cs', ['one'], [], true, now)
+  assert.deepEqual(d.dismissed, keep)
+  assert.equal(due().read, false)
+})
+
+test('deleting one task preserves read receipts whose IDs only share its suffix', () => {
+  const d = fixture()
+  d.dismissed.push('risk:one:old:alg', 'due:two:old:alg')
+  clearTaskReads(d, ['one', 'two'], ['alg'])
+  assert.deepEqual(d.dismissed, ['risk:one:calc', 'risk:one:old:alg', 'due:two:old:alg'])
 })
