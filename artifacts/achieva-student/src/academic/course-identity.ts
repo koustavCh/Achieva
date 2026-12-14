@@ -129,12 +129,12 @@ export function identityProblem(c: Course, courses: Course[]) {
     )
   return ''
 }
-export function displayCourses(courses: Course[]) {
+export function displayCourses(courses: Course[], showSection = false) {
   const codes = new Map<string, number>()
   for (const c of courses) codes.set(key(c.code), (codes.get(key(c.code)) ?? 0) + 1)
   return courses.map((c) => {
     const several = codes.get(key(c.code))! > 1
-    if (!several && !c.semester) return c
+    if (!several && !c.semester && !(showSection && c.section)) return c
     return {
       ...c,
       code: c.code + ' · Section ' + c.section + (c.semester ? ' · ' + termLabel(c) : ''),

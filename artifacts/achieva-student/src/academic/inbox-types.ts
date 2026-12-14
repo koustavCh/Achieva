@@ -25,6 +25,7 @@ export interface PendingReply extends Pick<InboxReply, 'requestId' | 'to' | 'bod
   createdAt: string
   retryUntil: string
   retryBlocked?: boolean
+  payloadChanged?: boolean
 }
 export interface InboxMessage extends Omit<InboxSummary, 'pending'> {
   pending: PendingReply[]

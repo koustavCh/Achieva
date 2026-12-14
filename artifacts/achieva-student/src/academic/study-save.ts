@@ -1,4 +1,4 @@
-import { profileHeaders } from './profile-client.ts'
+import { readWorkspace } from './workspace-request.ts'
 import type { State } from './types.ts'
 import type { WorkspaceUpdate } from './workspace-update.ts'
 
@@ -63,14 +63,8 @@ export function matchesStudySave(previous: State, changes: WorkspaceUpdate, late
 
 export async function checkStudySave(token: string, previous: State, changes: WorkspaceUpdate) {
   try {
-    const res = await fetch('/api/state', {
-      headers: profileHeaders(token),
-      cache: 'no-store',
-      signal: AbortSignal.timeout(12_000),
-    })
-    if (res.status === 401 || res.status === 403) return res.status
-    if (!res.ok) return
-    const latest: State = await res.json()
+    const latest = await readWorkspace(token, previous)
+    if (typeof latest === 'number') return latest
     if (matchesStudySave(previous, changes, latest)) return latest
   } catch {
     // An unreachable server leaves the outcome unknown. Never replay the write.

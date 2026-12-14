@@ -18,6 +18,7 @@ export function CourseFilter({
   const { ids, match } = scope
   const selected = courses.filter((c) => ids.includes(c.id))
   const count = selected.length
+  const showMatch = count > 1 && !personal
   const summary =
     count === 0
       ? 'All courses'
@@ -84,7 +85,7 @@ export function CourseFilter({
         type="button"
         className={'cfButton ' + className}
         aria-label={label}
-        aria-describedby={uid + '-value'}
+        aria-describedby={uid + '-value' + (showMatch ? ' ' + uid + '-match' : '')}
         title={count ? selected.map((c) => c.code + ' · ' + c.name).join(', ') : summary}
         aria-haspopup="dialog"
         aria-controls={open ? uid : undefined}
@@ -93,7 +94,7 @@ export function CourseFilter({
         onClick={() => setOpen((v) => !v)}
       >
         <span id={uid + '-value'}>{summary}</span>
-        {count > 1 && !personal && <small>{match === 'all' ? 'All' : 'Any'}</small>}
+        {showMatch && <small id={uid + '-match'}>{match === 'all' ? 'All' : 'Any'}</small>}
         <ChevronDown size={16} />
       </button>
       {open &&
@@ -148,7 +149,7 @@ export function CourseFilter({
                 </label>
               ))}
             </div>
-            {count > 1 && !personal && (
+            {showMatch && (
               <div className="cfMatch">
                 <div>Students enrolled in</div>
                 <div className="cfSwitch" role="group" aria-label="Match enrollment">

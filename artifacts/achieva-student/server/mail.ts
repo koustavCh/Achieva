@@ -1,9 +1,13 @@
+import { assertMailReady, heldUntil, rateLimitProblem, recordMailLimit } from './mail-backoff'
+import type { Database } from './storage'
+import { payloadDigest } from './mail-payload'
 import { normalizedEmail } from '../src/academic/student-email'
 import { searchKey } from '../src/academic/student-identity'
 import { reminderDetail } from '../src/academic/task-details'
 import { renderReminder } from '../src/academic/mail-template'
 import {
   deliveryExclusion,
+  previewRestarted,
   retryExpired,
   reservationExpiresAt,
   mailPair as pair,
@@ -21,6 +25,7 @@ import {
 import { Problem, validEmail, object } from './validation'
 
 export type Provider = {
+  DB?: Database
   RESEND_API_KEY?: string
   ALERT_FROM?: string
   ACHIEVA_TEST_TO?: string
@@ -79,12 +84,31 @@ type PendingMail = Mail & {
   retrying?: boolean
   fromWaiting?: boolean
   inactive?: true
+  payloadDigest?: string
 }
 
 // Keep provider history in the existing server-owned outbox. Inactive records
 // are never shown in the workspace, sent automatically or offered for retry.
 export function visibleMail(mail: PendingMail[]): Mail[] {
-  return mail.filter((m) => !m.inactive)
+  return mail.filter((m) => !m.inactive).map(({ payloadDigest: _, ...entry }) => entry)
+}
+
+export async function verifiedMail(mail: PendingMail[], env: Provider, hold?: number) {
+  const pending = new Map(mail.filter((m) => m.status === 'failed').map((m) => [m.id, m.payloadDigest]))
+  const entries = visibleMail(mail)
+  await Promise.all(entries.map(async (entry) => {
+    if (hold && ['preview', 'waiting', 'failed'].includes(entry.status))
+      entry.retryAfter = Math.max(hold, entry.retryAfter ?? 0)
+    if (entry.status !== 'failed' || entry.retryBlocked || retryExpired(entry, Date.now()) || !configured(env))
+      return
+    const saved = pending.get(entry.id)
+    if (!saved || saved !== (await payloadDigest(mailPayload(env, entry)))) {
+      entry.retryBlocked = true
+      entry.failureReason = entry.error
+      entry.error = unsafePayload
+    }
+  }))
+  return entries
 }
 
 // V6 wrote this exact server-owned marker only for overflow. An ambiguous
@@ -154,7 +178,10 @@ export function reconcile(
   const students = new Map(data.students.map((s) => [s.id, s]))
   const tasks = new Map(data.tasks.map((t) => [t.id, t]))
   const courses = new Map(data.courses.map((c) => [c.id, c]))
-  const highSince = clockRefresh ? new Map<Risk, number>() : undefined
+  const highSince =
+    clockRefresh || previous.some((entry) => entry.status === 'preview')
+      ? new Map<Risk, number>()
+      : undefined
   const active = openHighRisks(data, calculateRisks(data, now, highSince))
   // A task can have an unconfirmed attempt at a previous address. Keep its
   // original provider key and retry clock even while another address is active.
@@ -183,10 +210,22 @@ export function reconcile(
     )
     const detail = reminderDetail(task, data.tasks)
     const content = renderReminder(courses.get(task.courseId)!, task, data.mailTemplate, detail)
+    const start = highSince?.get(risk)
     const entry: PendingMail = prior
       ? { ...prior }
-      : logEntry(student, task, highSince?.get(risk) ?? now, content)
+      : logEntry(student, task, clockRefresh && start !== undefined ? start : now, content)
     if (needsReview && entry.status === 'preview') entry.status = 'waiting'
+    // A read-only Low interval leaves the old preview in storage. Advance it
+    // to the new High run exactly as if a save had removed it during the dip.
+    if (clockRefresh && start !== undefined && previewRestarted(entry, start)) {
+      entry.createdAt = new Date(start).toISOString()
+      delete entry.previewHighSince
+    } else if (!clockRefresh && entry.status === 'preview' && !entry.firstAttemptAt) {
+      // Before an edit we already processed any real clock transition.
+      // A new historical start computed by that edit isn't another transition.
+      if (start !== undefined && start > Date.parse(entry.createdAt)) entry.previewHighSince = start
+      else delete entry.previewHighSince
+    }
     delete entry.inactive
     if (entry.status === 'failed' && entry.error === legacyOverflow) {
       entry.status = 'waiting'
@@ -243,6 +282,7 @@ export function reconcile(
       }
       if (++queued <= 8) {
         entry.status = 'queued'
+        delete entry.previewHighSince
         entry.reservedAt = now
         entry.sendBefore = deadline
         entry.retrying = retrying
@@ -262,6 +302,7 @@ export function reconcile(
       } else {
         // Hold for explicit review. No delivery claim or retry clock yet.
         entry.status = 'waiting'
+        delete entry.previewHighSince
       }
     }
     mail.push(entry)
@@ -303,13 +344,29 @@ export function recoverInterrupted(mail: PendingMail[]) {
   }
 }
 
+const unsafePayload =
+  'The original email or sender could not be verified. Check the provider log before following up.'
+
+function mailPayload(env: Provider, message: Pick<Mail, 'to' | 'subject' | 'body'>) {
+  return JSON.stringify({
+    from: env.ALERT_FROM!.trim(),
+    to: [message.to],
+    subject: message.subject,
+    text: message.body,
+  })
+}
+
+// Bind new reservations to the exact request before the atomic write. Never
+// backfill an unresolved legacy attempt using the current sender settings.
+export async function reservePayload(entry: PendingMail, env: Provider) {
+  const digest = await payloadDigest(mailPayload(env, entry))
+  if (entry.retrying && entry.payloadDigest !== digest) throw new Problem(unsafePayload)
+  entry.payloadDigest = digest
+}
+
 // The owner check and student reminders use the same transport and receipt rules.
 // Never forward secrets on redirects or expose provider responses to the client.
-async function submitEmail(
-  env: Provider,
-  key: string,
-  message: Pick<Mail, 'to' | 'subject' | 'body'>,
-) {
+async function submitEmail(env: Provider, key: string, body: string) {
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -319,12 +376,7 @@ async function submitEmail(
         'User-Agent': 'Achieva/1.0',
         'Idempotency-Key': 'achieva/' + key,
       },
-      body: JSON.stringify({
-        from: env.ALERT_FROM!.trim(),
-        to: [message.to],
-        subject: message.subject,
-        text: message.body,
-      }),
+      body,
       // Workers without fetch_redirect_error reject 'error' before sending.
       // Never follow a Location header with the provider credentials.
       redirect: 'manual',
@@ -332,6 +384,8 @@ async function submitEmail(
     })
     if (response.status >= 300 && response.status < 400)
       return 'The email provider returned a redirect. It was blocked. Check the provider log.'
+    if (response.status === 429)
+      return env.DB ? await recordMailLimit(env.DB, response) : rateLimitProblem(response)
     if (!response.ok)
       return (
         'The provider rejected the request (HTTP ' +
@@ -357,12 +411,9 @@ export async function testDelivery(env: Provider, owner: string, email: string |
     throw new Problem('Check the sending key, sender and instructor inbox before testing.')
   const window = Math.floor(Date.now() / 600_000)
   const input = JSON.stringify([owner, to, env.ALERT_FROM, window])
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
-  const key = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
-    '',
-  )
+  const key = await payloadDigest(input)
   const code = key.slice(0, 8).toUpperCase()
-  const error = await submitEmail(env, 'test/' + key, {
+  const body = mailPayload(env, {
     to,
     subject: 'Achieva delivery test ' + code,
     body:
@@ -370,14 +421,37 @@ export async function testDelivery(env: Provider, owner: string, email: string |
       code +
       '\n\nNo student reminders were sent by this test.',
   })
+  if (env.DB) await assertMailReady(env.DB)
+  const error = await submitEmail(env, 'test/' + key, body)
+  if (error instanceof Problem) throw error
   if (error) throw new Problem(error, 502)
   return { accepted: true, code }
+}
+
+// A held automatic send has no attempt, provider key usage or retry clock.
+// Manual requests are rejected as a group before the versioned claim.
+export function deferMail(entry: PendingMail, time: number) {
+  const retrying = entry.retrying
+  clearReservation(entry)
+  if (retrying) {
+    entry.status = 'failed'
+    entry.error = entry.failureReason ?? heldUntil(time).message
+    delete entry.failureReason
+  } else {
+    entry.status = 'waiting'
+    delete entry.firstAttemptAt
+    delete entry.snapshot
+    delete entry.payloadDigest
+  }
+  entry.retryAfter = Math.max(entry.retryAfter ?? 0, time)
 }
 
 // A provider "sent" receipt means accepted for delivery, not confirmed inbox placement.
 export async function deliver(entry: PendingMail, env: Provider) {
   if (!configured(env) || entry.status !== 'queued') return
   // The database claim can cross the cutoff. Recheck immediately before sending.
+  const body = mailPayload(env, entry)
+  const digest = await payloadDigest(body)
   const { sendBefore, retrying, fromWaiting } = entry
   clearReservation(entry)
   const now = Date.now()
@@ -386,6 +460,7 @@ export async function deliver(entry: PendingMail, env: Provider) {
     if (!retrying) {
       delete entry.firstAttemptAt
       delete entry.snapshot
+      delete entry.payloadDigest
     }
     entry.retryBlocked = true
     entry.error = deadlinePassed
@@ -399,9 +474,20 @@ export async function deliver(entry: PendingMail, env: Provider) {
     return
   }
   delete entry.failureReason
-  const error = await submitEmail(env, entry.id, entry)
+  delete entry.retryAfter
+  if ((retrying || entry.payloadDigest) && entry.payloadDigest !== digest) {
+    entry.status = 'failed'
+    entry.error = unsafePayload
+    return
+  }
+  const error = await submitEmail(env, entry.id, body)
   if (error) {
     entry.status = 'failed'
-    entry.error = error
-  } else entry.status = 'sent'
+    entry.error = error instanceof Problem ? error.message : error
+    if (error instanceof Problem && error.retryAfter !== undefined)
+      entry.retryAfter = error.retryAfter
+  } else {
+    entry.status = 'sent'
+    delete entry.payloadDigest
+  }
 }

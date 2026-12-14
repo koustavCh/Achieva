@@ -8,6 +8,39 @@ export function useWorkspace() {
   if (!w) throw Error('Workspace is unavailable')
   return w
 }
+
+export function workspaceSearchKey(event: KeyboardEvent) {
+  return (
+    (event.metaKey || event.ctrlKey) && event.key === 'k' && !document.querySelector('dialog[open]')
+  )
+}
+
+// The trigger and its dropdown share a container. Keep focus moving naturally
+// on Tab, but give Escape and the search dialog a stable place to return to.
+export function useMenuDismissal(open: boolean, dismiss: () => void) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: Event) => {
+      if (!trigger.current?.parentElement?.contains(event.target as Node)) dismiss()
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' && !workspaceSearchKey(event)) return
+      trigger.current?.focus({ preventScroll: true })
+      dismiss()
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+      document.removeEventListener('keydown', key)
+    }
+  }, [open, dismiss])
+  return trigger
+}
+
 export function Modal({
   title,
   children,

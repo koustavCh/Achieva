@@ -15,9 +15,11 @@ const hooks = registerHooks({
     )
   },
 })
+const { rateLimitProblem, recordMailLimit } = await import('./mail-backoff.ts')
+const { emptyUpdate, workspaceUpdate } = await import('../src/academic/workspace-update.ts')
 const { handleApi } = await import('./api.ts')
 const { validate } = await import('./validation.ts')
-const { deliver, reconcile } = await import('./mail.ts')
+const { deliver, reconcile, reservePayload } = await import('./mail.ts')
 const { isAssigned, rawScore } = await import('../src/academic/types.ts')
 const { calculateRisks } = await import('../src/academic/risk.ts')
 const { deliveryCounts, retryExpired, deliveryExclusion } =
@@ -594,6 +596,7 @@ test('an open tab recovers a lost final delivery update even when version pollin
   db.exec('DROP TRIGGER interrupt')
   const tab = await call()
   assert.equal(tab.mail[0].status, 'queued')
+  assert.ok(!('payloadDigest' in tab.mail[0]))
   assert.equal(tab.mail[0].reservedAt, start)
   const risks = calculateRisks(data, now)
   now += 89_999
@@ -1650,6 +1653,10 @@ test('template saves only refresh previews and leave accepted messages intact', 
     assert.deepEqual((await call()).mail, state.mail)
   }
   const before = state.mail[0].body
+  const untouched = await put(state)
+  assert.equal(untouched.version, state.version)
+  assert.equal(provider.length, 0)
+  state.data.grades[0].points = 1
   state = await put(state)
   assert.equal(provider.length, 1)
   assert.equal(JSON.parse(provider[0].body).text, before)
@@ -1910,6 +1917,9 @@ test('changing only the case of a recipient preserves the failed or waiting clai
   data.students[0].emailOptIn = true
   data.emailEnabled = true
   const [preview] = reconcile(data, [], false)
+  const sender = { RESEND_API_KEY: 'fixture', ALERT_FROM: 'qa@fixture.school' }
+  // Model a real earlier claim with immutable payload metadata.
+  await reservePayload(preview, sender)
   data.students[0].email = 'Person@fixture.school'
   for (const status of ['failed', 'waiting']) {
     const [entry] = reconcile(data, [{ ...preview, status }], true)
@@ -1919,7 +1929,8 @@ test('changing only the case of a recipient preserves the failed or waiting clai
     assert.equal(claim.status, 'queued')
     assert.equal(claim.id, preview.id)
     if (status === 'failed') assert.equal(claim.to, preview.to)
-    await deliver(claim, { RESEND_API_KEY: 'fixture', ALERT_FROM: 'qa@fixture.school' })
+    await reservePayload(claim, sender)
+    await deliver(claim, sender)
   }
   assert.equal(provider.length, 2)
 })
@@ -2053,4 +2064,146 @@ test('matching tasks have distinct messages and original details survive editing
   state.data.courses[0].archived = true
   state = await put(state)
   assert.deepEqual((await call()).mail, original)
+})
+
+test('unchanged instructor forms keep the version and eligible reminders until a real edit', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  const data = fixture()
+  data.emailEnabled = data.students[0].emailOptIn = true
+  data.mailTemplate = { style: 'support', note: 'Check your materials.' }
+  const state = await put({ ...(await call()), data })
+  const { version } = state
+  const reorder = (value) => Object.fromEntries(Object.entries(value).reverse())
+  for (const collection of ['students', 'courses', 'tasks', 'grades']) {
+    const copy = structuredClone(state.data)
+    copy[collection] = copy[collection].map(reorder)
+    const patch = workspaceUpdate(state.data, copy)
+    assert.ok(emptyUpdate(state.data, patch))
+    const res = await call('PUT', { version, changes: patch })
+    assert.equal(res.version, version)
+    assert.equal(res.mail[0].status, 'preview')
+    assert.equal((await put({ version, data: copy })).version, version)
+    if (collection !== 'grades') {
+      const fields = { [collection]: copy[collection] }
+      const result = await call('PUT', { version, changes: { fields, grades: [] } })
+      assert.equal(result.version, version)
+    }
+  }
+  const grades = [['learner', 'past', 2]]
+  const same = await call('PUT', { version, changes: { fields: {}, grades } })
+  assert.equal(same.version, version)
+  assert.deepEqual(await call(), state)
+  assert.equal(provider.length, 0)
+  const changed = structuredClone(state.data)
+  changed.grades[0].points = 1
+  const changes = workspaceUpdate(state.data, changed)
+  assert.equal(emptyUpdate(state.data, changes), false)
+  const committed = await call('PUT', { version, changes })
+  assert.equal(committed.version, version + 2)
+  assert.equal(committed.mail[0].status, 'sent')
+  await call('PUT', { version, changes }, 'a', 409)
+  assert.equal(provider.length, 1)
+})
+
+test('retry checks the complete reserved envelope across sender changes and missing fingerprints', async (t) => {
+  const { call, put, fail, succeed, retry, storedMail, env, db, provider } = harness(t, true)
+  const data = fixture()
+  data.emailEnabled = data.students[0].emailOptIn = true
+  const initial = env.ALERT_FROM
+  fail()
+  const state = await put({ ...(await call()), data })
+  const [attempt] = storedMail()
+  assert.equal(attempt.payloadDigest, createHash('sha256').update(provider[0].body).digest('hex'))
+  assert.equal(state.mail[0].status, 'failed')
+  assert.ok(!JSON.stringify(state).includes(attempt.payloadDigest))
+  succeed()
+  for (const sender of ['New <no-reply@example.com>', 'Achieva <No-reply@example.com>', 'different@example.org']) {
+    env.ALERT_FROM = sender
+    const blocked = await call()
+    assert.equal(blocked.mail[0].retryBlocked, true)
+    assert.match(blocked.mail[0].error, /sender/)
+    assert.match((await retry(blocked, 422)).error, /sender/)
+    assert.equal(provider.length, 1)
+  }
+  env.ALERT_FROM = initial
+  for (const digest of [undefined, 'invalid']) {
+    db.prepare('UPDATE workspaces SET mail=? WHERE owner_id=?')
+      .run(JSON.stringify([{ ...attempt, payloadDigest: digest }]), 'a')
+    assert.equal((await call()).mail[0].retryBlocked, true)
+    await retry(state, 422)
+    assert.equal(provider.length, 1)
+  }
+  db.prepare('UPDATE workspaces SET mail=? WHERE owner_id=?').run(JSON.stringify([attempt]), 'a')
+  const recovered = await retry(state)
+  assert.equal(recovered.mail[0].status, 'sent')
+  assert.equal(provider.length, 2)
+  assert.equal(provider[1].body, provider[0].body)
+  assert.equal(provider[1].headers['Idempotency-Key'], provider[0].headers['Idempotency-Key'])
+  assert.ok(!('payloadDigest' in storedMail()[0]))
+})
+
+test('shared Resend hold survives a different tab, blocks delivery and still saves academic changes', async (t) => {
+  const { call, put, env, provider, storedMail } = harness(t, true)
+  const start = Date.parse('2030-02-01T12:00:00Z')
+  let now = start
+  t.mock.method(Date, 'now', () => now)
+  env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+  const state = await put({ ...(await call()), data: reviewedMailFixture() })
+  const limit = (delay) => Response.json({ error: 'sensitive provider detail' }, {
+    status: 429, headers: { 'Retry-After': delay },
+  })
+  globalThis.fetch.mock.mockImplementationOnce(async () => limit('12'))
+  const result = await sendReviewed(call, state, [selectedMail('learner', 'new')])
+  const failed = result.mail.find((m) => m.status === 'failed')
+  assert.equal(failed.retryAfter, start + 12_000)
+  assert.match(failed.error, /429/)
+  assert.doesNotMatch(failed.error, /settings|sensitive/)
+  const original = globalThis.fetch.mock.calls.at(-1).arguments[1]
+  const retry = (s, status) => call('POST', { id: failed.id, version: s.version }, 'a', status, '/api/retry')
+  await retry(result, 429)
+  await sendReviewed(call, result, [selectedMail('peer', 'new')], 429)
+  const receipt = await handleApi(new Request('https://test.invalid/api/test-delivery', {
+    method: 'POST', headers: profileHeader('b'), body: '{}',
+  }), env, 'b', 'Other')
+  assert.equal(receipt.status, 429)
+  assert.equal(receipt.headers.get('Retry-After'), '12')
+  assert.doesNotMatch(await receipt.text(), /sensitive/)
+  assert.equal((await recordMailLimit(env.DB, limit('2'))).retryAfter, start + 12_000)
+  result.data.mailManual = false
+  result.data.courses[0].room = '301'
+  const held = await put(result)
+  assert.equal(held.version, result.version + 1)
+  assert.equal((await call()).data.courses[0].room, '301')
+  const waiting = storedMail().filter((m) => m.status === 'waiting')
+  assert.equal(waiting.length, 3)
+  assert.ok(waiting.every((m) => !m.reservedAt && !m.firstAttemptAt && !m.payloadDigest))
+  now += 11_999
+  await retry(held, 429)
+  assert.equal(globalThis.fetch.mock.callCount(), 1)
+  now++
+  const success = await retry(held, 200)
+  assert.equal(provider.length, 1)
+  assert.equal(provider[0].body, original.body)
+  assert.equal(provider[0].headers['Idempotency-Key'], original.headers['Idempotency-Key'])
+  const accepted = success.mail.find((m) => m.id === failed.id)
+  assert.equal(accepted.status, 'sent')
+  assert.equal(accepted.retryAfter, undefined)
+  assert.equal(success.mail.filter((m) => m.status === 'waiting').length, 3)
+})
+
+test('Retry-After uses a valid date or seconds and never echoes arbitrary headers', (t) => {
+  const now = Date.parse('2030-02-01T12:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  for (const [value, seconds] of [
+    ['5', 5], [new Date(now + 33_000).toUTCString(), 33],
+    [new Date(now - 1).toUTCString(), 1], ['-1', 1], ['invalid-provider-value', 1],
+    ['9'.repeat(90), 1], [null, 1],
+  ]) {
+    const problem = rateLimitProblem(new Response(null, {
+      status: 429, headers: value === null ? {} : { 'Retry-After': value },
+    }))
+    assert.equal(problem.retryAfter, now + seconds * 1000)
+    assert.equal(problem.status, 429)
+    assert.doesNotMatch(problem.message, /invalid-provider-value|check your sending settings/i)
+  }
 })

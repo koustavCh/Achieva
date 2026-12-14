@@ -122,8 +122,10 @@ export type Mail = {
   body: string
   status: 'preview' | 'waiting' | 'sent' | 'failed' | 'queued'
   createdAt: string
+  previewHighSince?: number // Retrospective grade edits can move the calculated High start.
   firstAttemptAt?: string
   reservedAt?: number
+  retryAfter?: number // Earliest next submission after a provider rate limit, in UTC milliseconds.
   snapshot?: {
     task: Task
     course: Pick<Course, 'id' | 'code' | 'name' | 'section' | 'semester' | 'year'>
@@ -151,6 +153,10 @@ export type State = {
   ownerName: string
 }
 export type View = 'instructor' | 'student'
+export type InboxDraft = {
+  text: string
+  attempt?: Pick<import('./inbox-types.ts').InboxReply, 'requestId' | 'body' | 'to'>
+}
 export type Workspace = State & {
   catalog: Data
   view: View
@@ -164,6 +170,8 @@ export type Workspace = State & {
   retryMail: (id: string) => Promise<boolean>
   testDelivery: () => Promise<string>
   inboxRequest: <T>(path: string, options?: { signal?: AbortSignal; body?: unknown }) => Promise<T>
+  // Exists only for the current instructor's visit to Emails, above the resettable shell.
+  inboxDrafts?: { mailbox: string; drafts: Map<string, InboxDraft> }
   save: (
     update: (draft: Data) => void,
     message?: string,

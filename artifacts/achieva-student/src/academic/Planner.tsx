@@ -42,7 +42,7 @@ import {
   sessionWhen,
 } from './planner-time'
 import { courseLabels, signalTaskLabels } from './signal-task-labels'
-import { taskQualifier } from './task-details'
+import { deviceZone, taskQualifier } from './task-details'
 import { alertLabels } from './alert-labels'
 import { alertFilters, alertVisit, markScope, restoredFilter, type AlertFilter } from './alert-navigation'
 import {
@@ -79,8 +79,18 @@ import './planner.css'
 import './study-tools.css'
 
 const dayText = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-const timeText = (date: Date) =>
-  date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+// A repeated minute needs its zone even when the other session is filtered
+// out. Show both zones when the interval itself crosses a clock change.
+function timeText(date: Date, other?: Date) {
+  const showZone =
+    (other && date.getTimezoneOffset() !== other.getTimezoneOffset()) ||
+    repeatedTimes(date).length > 0
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: showZone ? 'short' : undefined,
+  })
+}
 const shift = (date: Date, days: number) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12)
 const duration = (minutes: number) =>
@@ -90,7 +100,8 @@ const duration = (minutes: number) =>
 
 // Match Risk signals even when a completed task no longer appears in the checklist.
 function useTaskLabels({ tasks, courses }: Data) {
-  return useMemo(() => signalTaskLabels(tasks, courses), [tasks, courses])
+  const zone = deviceZone()
+  return useMemo(() => signalTaskLabels(tasks, courses), [tasks, courses, zone])
 }
 
 function useClock() {
@@ -162,9 +173,21 @@ type Editor = {
   remove?: boolean
 }
 type EditorProps = { student: Student; editor: Editor; close: (saved?: Date) => void }
+
+const newTitleLimit = 100
+const titleSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+function suggestedTitle(task: Task) {
+  const text = 'Study for ' + task.title
+  if (text.length <= newTitleLimit) return text
+  // maxLength counts UTF-16 units. Drop the whole first grapheme that won't fit.
+  const cut = titleSegments.segment(text).containing(newTitleLimit)!
+  return text.slice(0, cut.index).trimEnd()
+}
+
 function EditItem({ student, editor, close }: EditorProps) {
   const { save, data, scope, setCourseId, busy, catalog } = useWorkspace()
-  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog])
+  const zone = deviceZone()
+  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog, zone])
   const taskLabel = labels.describe
   const planMode = editor.type === 'plan'
   const plan = editor.item && 'start' in editor.item ? editor.item : undefined
@@ -204,7 +227,7 @@ function EditItem({ student, editor, close }: EditorProps) {
     )
   const task = taskOptions.find((t) => t.id === taskId)
   const [title, setTitle] = useState(
-    editor.item?.title ?? (editor.task ? ('Study for ' + editor.task.title).slice(0, 100) : ''),
+    () => editor.item?.title ?? (editor.task ? suggestedTitle(editor.task) : ''),
   )
   // Keep the suggested instant, including its offset, for the lifetime of this editor.
   const [initialTime] = useState(() => originalTime ?? suggestedStart(editor.date).toISOString())
@@ -435,7 +458,7 @@ function EditItem({ student, editor, close }: EditorProps) {
               <input
                 required
                 data-initial-focus
-                maxLength={editor.item ? 160 : 100}
+                maxLength={editor.item ? 160 : newTitleLimit}
                 value={title}
                 onChange={(e) => {
                   setTitle(e.target.value)
@@ -451,8 +474,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                   required={planMode}
                   value={course}
                   onChange={(e) => {
-                    if (planMode && task && title === ('Study for ' + task.title).slice(0, 100))
-                      setTitle('')
+                    if (planMode && task && title === suggestedTitle(task)) setTitle('')
                     setCourse(e.target.value)
                     setTask('')
                   }}
@@ -478,12 +500,8 @@ function EditItem({ student, editor, close }: EditorProps) {
                     value={taskId}
                     onChange={(e) => {
                       const selected = taskOptions.find((t) => t.id === e.target.value)
-                      if (
-                        planMode &&
-                        (!title.trim() ||
-                          (task && title === ('Study for ' + task.title).slice(0, 100)))
-                      )
-                        setTitle(selected ? ('Study for ' + selected.title).slice(0, 100) : '')
+                      if (planMode && (!title.trim() || (task && title === suggestedTitle(task))))
+                        setTitle(selected ? suggestedTitle(selected) : '')
                       setTask(e.target.value)
                     }}
                   >
@@ -726,6 +744,7 @@ type EventRow = {
   key: string
   title: string
   start: number
+  finish?: number
   info: string
   label: string
   plan?: Plan
@@ -853,9 +872,11 @@ function PlanPage({ student }: { student: Student }) {
   }
   const events: EventRow[] = plans.map((plan) => {
     const linked = plan.taskId ? assigned.get(plan.taskId) : undefined
+    const start = Date.parse(plan.start)
     return {
       key: 'p' + plan.id,
-      start: Date.parse(plan.start),
+      start,
+      finish: start + plan.minutes * 60000,
       label: plan.seriesId ? 'Study plan · Repeating' : 'Study plan',
       title: plan.title,
       info: [
@@ -886,9 +907,11 @@ function PlanPage({ student }: { student: Student }) {
           events.push({
             key: 'c' + meeting.key,
             start: meeting.start,
+            finish: meeting.finish,
             label: 'Class',
             title: meeting.title,
-            info: meeting.room + ' · Ends ' + timeText(new Date(meeting.finish)),
+            info:
+              meeting.room + ' · Ends ' + timeText(new Date(meeting.finish), new Date(meeting.start)),
           })
         }
   }
@@ -1120,6 +1143,8 @@ function PlanPage({ student }: { student: Student }) {
                 rows.map((row) => {
                   const plan = row.plan,
                     task = row.task
+                  const start = new Date(row.start)
+                  const finish = row.finish === undefined ? undefined : new Date(row.finish)
                   const linked = plan?.taskId ? assigned.get(plan.taskId) : task
                   const context = plan && details(plan)
                   const actionName =
@@ -1133,18 +1158,16 @@ function PlanPage({ student }: { student: Student }) {
                       <div className="study-time">
                         {showAll && (
                           <strong>
-                            {new Date(row.start).toLocaleDateString('en-US', {
+                            {start.toLocaleDateString('en-US', {
                               month: 'short',
                               day: 'numeric',
                               year: 'numeric',
                             })}
                           </strong>
                         )}
-                        {timeText(new Date(row.start))}
-                        {mode === 'day' && plan && (
-                          <small>
-                            until {timeText(new Date(row.start + plan.minutes * 60000))}
-                          </small>
+                        {timeText(start, finish)}
+                        {mode === 'day' && plan && finish && (
+                          <small>until {timeText(finish, start)}</small>
                         )}
                       </div>
                       <div className={'study-stamp ' + (task ? 'due' : plan ? 'plan' : 'class')}>
@@ -1411,7 +1434,8 @@ function AlertPage({ student }: { student: Student }) {
   }
   const { editor, setEditor, dismiss, invalidLink } = useEditor('reminder', student)
   const now = useClock()
-  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog])
+  const zone = deviceZone()
+  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog, zone])
   const taskLabel = labels.describe
   const reminderRefs = labels.references
   const sources = useMemo(() => new Map(

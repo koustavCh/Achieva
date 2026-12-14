@@ -1,4 +1,5 @@
 import { unlinkDeletedTask } from './plan-actions'
+import { repeatedTimes, sessionWhen } from './planner-time'
 import { riskPercent } from './risk'
 import { bulkSelection, selectedIds, toggleSelection } from './bulk-selection'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -47,6 +48,7 @@ import {
 import { GradePicker } from './GradePicker'
 import { GradeStatusFilter } from './GradeStatusFilter'
 import {
+  deviceZone,
   taskDescription,
   taskQualifier,
   taskMatches,
@@ -1049,30 +1051,52 @@ function TaskEditor({
         maxPoints: 100,
       },
   )
-  const [due, setDue] = useState(() =>
-    original
+  // The draft owns an instant. Only a deliberate edit may reinterpret the
+  // local digits, even when the device changes time zone with this form open.
+  const zone = deviceZone()
+  const [time, setTime] = useState(() => {
+    const input = original
       ? localInput(new Date(original.due))
-      : localInput(new Date(Date.now() + 7 * 86400000)).slice(0, 10) + 'T23:59',
-  )
+      : localInput(new Date(Date.now() + 7 * 86400000)).slice(0, 10) + 'T23:59'
+    const instant = original?.due ?? localDeadline(input)
+    return { instant, input, prior: instant, zone }
+  })
   const [max, setMax] = useState(String(task.maxPoints))
   const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState('')
   const grades = data.grades.filter((g) => g.taskId === task.id)
   const minMax = Math.max(0.01, ...grades.map((g) => g.points))
   const revise = !!original && grades.length > 0 && original.maxPoints !== Number(max)
-  const deadline = localDeadline(due, original?.due)
+  const deadline = time.instant
+  const due = deadline ? localInput(new Date(deadline)) : time.input
+  const occurrences = deadline ? repeatedTimes(new Date(deadline)) : []
   const course = courses.find((c) => c.id === task.courseId)
   const impact =
     deadline && course
       ? taskScopeSummary(data.students, students, { ...task, due: deadline }, original)
       : null
   const invalidTime = due !== '' && !deadline
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ')
+  function editTime(input: string, choice?: string) {
+    // A clock change can happen between rendering the picker and typing.
+    // Redisplay the preserved draft before accepting new local digits.
+    if (zone !== deviceZone())
+      return setError('Your time zone changed. Check the displayed deadline and edit it again.')
+    const instant = localDeadline(input, original?.due, choice ?? time.prior ?? undefined)
+    setTime({ instant, input, prior: instant ?? time.prior, zone })
+    setError('')
+  }
   const change = (part: Partial<Task>) => {
     setTask({ ...task, ...part })
     setError('')
   }
   async function submit() {
+    const currentZone = deviceZone()
+    if (deadline && deadline !== original?.due && currentZone !== time.zone) {
+      setTime({ ...time, zone: currentZone })
+      return setError(
+        'Your time zone changed to ' + currentZone + '. Review the local deadline and save again.',
+      )
+    }
     if (
       !task.title.trim() ||
       !course ||
@@ -1203,21 +1227,35 @@ function TaskEditor({
             min="1900-01-01T00:00"
             max="2200-12-31T23:59"
             value={due}
-            onChange={(e) => {
-              setDue(e.target.value)
-              setError('')
-            }}
+            onChange={(e) => editTime(e.target.value)}
           />
         </label>
         <p
           id="task-deadline-note"
           className={invalidTime ? 'insError' : 'insHelp'}
-          role={invalidTime ? 'alert' : undefined}
+          role={invalidTime ? 'alert' : time.zone !== zone ? 'status' : undefined}
         >
           {invalidTime
-            ? `That time does not exist in ${zone} because the clocks change. Choose a different time.`
-            : `Times use ${zone}.`}
+            ? `That time does not exist in ${time.zone} because the clocks change. Choose a different time in ${zone}.`
+            : time.zone !== zone
+              ? `Your time zone changed to ${zone}. The deadline is shown in local time.`
+              : `Times use ${zone}.`}
         </p>
+        {deadline && occurrences.length > 0 && (
+          <label className="field">
+            This time occurs twice. Choose the deadline.
+            <select
+              value={new Date(deadline).toISOString()}
+              onChange={(e) => editTime(due, e.target.value)}
+            >
+              {occurrences.map((at, index) => (
+                <option key={+at} value={at.toISOString()}>
+                  {index === 0 ? 'First' : 'Second'} · {sessionWhen(at.toISOString())}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {course && impact && (
           <div
             className={impact.outside || impact.removed ? 'insWarning' : 'insEnrollment insHelp'}
@@ -1482,7 +1520,8 @@ export function Gradebook() {
   const missingTask = taskIds.length > 0 && !activeTasks.length
   const unavailable = unavailableCourse || missingStudent || missingTask
   const courseLabel = (cid: string) => data.courses.find((c) => c.id === cid)?.code
-  const taskLabel = useMemo(() => gradeTaskLabels(data), [data.tasks, data.courses])
+  const zone = deviceZone()
+  const taskLabel = useMemo(() => gradeTaskLabels(data), [data.tasks, data.courses, zone])
   const studentOptions = useMemo(
     () => roster.map((s) => ({ id: s.id, name: s.name, detail: s.email })),
     [roster],
@@ -1499,7 +1538,7 @@ export function Gradebook() {
           detail: [course?.code, t.kind, taskDescription(t, data.tasks)].join(' · '),
         }
       }),
-    [tasks, data.courses, data.tasks],
+    [tasks, data.courses, data.tasks, zone],
   )
   const entry = useMemo(() => eligibleGradeChoices(students, activeTasks), [students, activeTasks])
   const canCreateTask = !unavailable && !!defaultTaskCourse
@@ -1544,7 +1583,7 @@ export function Gradebook() {
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [trackDates, clock, activeTasks])
+  }, [trackDates, clock, activeTasks, zone])
   const rows = useMemo(() => {
     if (tab !== 'grades' || unavailable) return []
     const result = gradeRows(
@@ -1570,6 +1609,7 @@ export function Gradebook() {
     data.tasks,
     risks,
     clock,
+    zone,
   ])
   const taskRows = tasks.filter((t) =>
     taskMatches(

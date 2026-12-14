@@ -2,6 +2,8 @@ import { replySubject, type InboxPage, type InboxReply } from '../src/academic/i
 import { getInbound, listInbound, type InboundMessage } from './inbound'
 import { connect, connectionStatus, readKey, type InboxEnv, type Mailbox } from './inbox-connection'
 import { configured, senderAddress, type Provider } from './mail'
+import { assertMailReady, recordMailLimit } from './mail-backoff'
+import { payloadDigest } from './mail-payload'
 import { bytes, type Database } from './storage'
 import { object, Problem, validEmail } from './validation'
 export type { InboxEnv } from './inbox-connection'
@@ -11,6 +13,7 @@ type StoredReply = {
   message_id: string
   recipient: string
   body: string
+  payload_digest: string | null
   created_at: number
   sent_at: number | null
   retry_blocked: number
@@ -59,7 +62,7 @@ async function payload(request: Request, fields: string[], limit: number) {
 
 async function list(box: Mailbox, key: string, after?: string): Promise<InboxPage> {
   const { db, owner, address } = box
-  const { messages, next } = await listInbound(key, address, after)
+  const { messages, next } = await listInbound(key, address, after, db)
   const ids = messages.map((m) => m.id)
   if (ids.length) {
     // At most 25 IDs per page. Never query unrelated correspondence.
@@ -84,9 +87,10 @@ async function list(box: Mailbox, key: string, after?: string): Promise<InboxPag
   return { mailbox: address, messages, next }
 }
 
-async function detail(box: Mailbox, key: string, id: string) {
+async function detail(box: Mailbox, key: string, id: string, env: Provider) {
   const { db, owner, address } = box
-  const { messageId, references, ...message } = await getInbound(key, address, id)
+  const inbound = await getInbound(key, address, id, db)
+  const { messageId, references, ...message } = inbound
   const [read, rows] = await Promise.all([
     db
       .prepare('SELECT 1 FROM inbox_reads WHERE owner_id=? AND mailbox=? AND message_id=?')
@@ -94,7 +98,7 @@ async function detail(box: Mailbox, key: string, id: string) {
       .first(),
     db
       .prepare(
-        `SELECT request_id, recipient, body, created_at, sent_at, ${retryConflict}
+        `SELECT request_id, recipient, body, payload_digest, created_at, sent_at, ${retryConflict}
          FROM inbox_replies AS r WHERE owner_id=? AND mailbox=? AND message_id=?
          ORDER BY COALESCE(sent_at, created_at)`,
       )
@@ -103,16 +107,23 @@ async function detail(box: Mailbox, key: string, id: string) {
   ])
   const attempts = rows.results as StoredReply[]
   const replies = attempts.filter((r) => r.sent_at !== null).map(reply)
-  const pending = attempts
-    .filter((r) => r.sent_at === null)
-    .map((r) => ({
-      requestId: r.request_id,
-      to: r.recipient,
-      body: r.body,
-      createdAt: new Date(r.created_at).toISOString(),
-      ...(r.retry_blocked ? { retryBlocked: true } : {}),
-      retryUntil: new Date(r.created_at + retryWindow).toISOString(),
-    }))
+  const pending = await Promise.all(
+    attempts.filter((r) => r.sent_at === null).map(async (r) => {
+      const changed =
+        !r.payload_digest ||
+        inbound.replyTo !== r.recipient ||
+        r.payload_digest !== (await payloadDigest(replyBody(env, inbound, r.recipient, r.body)))
+      return {
+        requestId: r.request_id,
+        to: r.recipient,
+        body: r.body,
+        createdAt: new Date(r.created_at).toISOString(),
+        ...(r.retry_blocked ? { retryBlocked: true } : {}),
+        ...(changed ? { payloadChanged: true } : {}),
+        retryUntil: new Date(r.created_at + retryWindow).toISOString(),
+      }
+    }),
+  )
   return {
     ...message,
     read: !!read || !!attempts.length,
@@ -122,13 +133,29 @@ async function detail(box: Mailbox, key: string, id: string) {
   }
 }
 
-async function dispatch(env: Provider, message: InboundMessage, item: StoredReply) {
+function replyBody(env: Provider, message: InboundMessage, to: string, text: string) {
   const thread = message.messageId
     ? {
         'In-Reply-To': message.messageId,
         References: [message.references, message.messageId].filter(Boolean).join(' '),
       }
     : undefined
+  return JSON.stringify({
+    from: env.ALERT_FROM!.trim(),
+    to: [to],
+    subject: replySubject(message.subject),
+    text,
+    headers: thread,
+  })
+}
+
+const unsafeRetry = () =>
+  new Problem(
+    'The original reply details changed or could not be verified. Check the provider log before following up.',
+    409,
+  )
+
+async function dispatch(db: Database, env: Provider, body: string, requestId: string) {
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -138,24 +165,17 @@ async function dispatch(env: Provider, message: InboundMessage, item: StoredRepl
         Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
         'Content-Type': 'application/json',
         'User-Agent': 'Achieva/1.0',
-        'Idempotency-Key': 'achieva-inbox/' + item.request_id,
+        'Idempotency-Key': 'achieva-inbox/' + requestId,
       },
-      body: JSON.stringify({
-        from: env.ALERT_FROM!.trim(),
-        to: [item.recipient],
-        subject: replySubject(message.subject),
-        text: item.body,
-        headers: thread,
-      }),
+      body,
     })
     if (response.ok) {
       const data = await response.json()
       if (object(data) && typeof data.id === 'string' && data.id.trim() && data.id.length <= 200)
         return data.id
     } else {
-      await response.body?.cancel()
-      if (response.status === 429)
-        throw new Problem('The mail provider is busy. Wait a moment before retrying.', 429)
+      void response.body?.cancel().catch(() => {})
+      if (response.status === 429) throw await recordMailLimit(db, response)
     }
   } catch (error) {
     if (error instanceof Problem) throw error
@@ -214,23 +234,36 @@ async function send(
   if (existing) {
     check(existing)
     if (existing.sent_at !== null) return reply(existing)
+    if (!existing.payload_digest) throw unsafeRetry()
   }
+  // A known receipt remains readable. Hold new submissions before any
+  // provider preflight or database reservation, including manual retries.
+  await assertMailReady(db)
   // Re-read server-side. Client fields can confirm a destination, never set it.
-  const message = await getInbound(key, address, id)
+  const message = await getInbound(key, address, id, db)
   if (!message.replyTo || message.replyTo !== to)
     throw new Problem(
       'The reply address is unavailable or has changed. Refresh and review it again.',
+      existing ? 409 : 422,
     )
+  // Commit to the exact bytes sent, including sender display name and thread.
+  const serialized = replyBody(env, message, to, body.trim())
+  const digest = await payloadDigest(serialized)
   // One atomic check and insert also covers two different browser tabs
   // submitting a newly composed copy of the same reply. An unresolved attempt
   // never becomes safe to replay just because the provider's key has expired.
-  const now = Date.now()
   if (!existing) {
+    // Do not label a fresh draft as attempted if another tab hit a limit
+    // while this one waited for its message to load.
+    await assertMailReady(db)
+    const now = Date.now()
     await db
       .prepare(
         `INSERT OR IGNORE INTO inbox_replies
-        (owner_id, mailbox, request_id, message_id, recipient, body, created_at)
-       SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
+        (owner_id, mailbox, request_id, message_id, recipient, body, created_at, payload_digest)
+       SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+        SELECT 1 FROM inbox_replies WHERE owner_id=? AND request_id=?
+       ) AND NOT EXISTS (
         SELECT 1 FROM inbox_replies
          WHERE owner_id=? AND mailbox=? AND message_id=?
            AND recipient=? COLLATE NOCASE
@@ -246,6 +279,9 @@ async function send(
         to,
         body.trim(),
         now,
+        digest,
+        owner,
+        requestId,
         owner,
         address,
         id,
@@ -261,11 +297,14 @@ async function send(
       'An identical reply is already recorded. Refresh the thread to see its status or retry the original attempt.',
       409,
     )
+  // A different request may have been limited during the inbound read.
+  if (reserved.sent_at === null) await assertMailReady(db)
   check(reserved)
   if (reserved.sent_at !== null) return reply(reserved)
   // One durable reservation and one provider idempotency key per reviewed
   // draft. Ambiguous failures are safe to retry inside the provider window.
-  const receipt = await dispatch(env, message, reserved)
+  if (reserved.payload_digest !== digest) throw unsafeRetry()
+  const receipt = await dispatch(db, env, serialized, reserved.request_id)
   await db
     .prepare(
       'UPDATE inbox_replies SET sent_at=?, receipt=? WHERE owner_id=? AND mailbox=? AND request_id=? AND sent_at IS NULL',
@@ -314,5 +353,5 @@ export async function inbox(
       .run()
     return { ok: true }
   }
-  return detail(box, key, id)
+  return detail(box, key, id, env)
 }

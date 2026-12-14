@@ -1,6 +1,7 @@
 // End-to-end server boundary with real profile grants, migrated SQLite and intercepted mail.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { localDatabase, migrateLocal } from './local-db.mjs'
@@ -67,6 +68,7 @@ async function setup(t) {
     sendStatus: 200,
     receipt: 'fixture-receipt',
     loseReceipt: false,
+    headers: {},
   }
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const request = new Request(url, init)
@@ -74,17 +76,25 @@ async function setup(t) {
     if (parsed.origin === 'https://api.resend.com' && request.method === 'GET') {
       provider.reads.push(request)
       if (provider.readStatus !== 200)
-        return Response.json({ error: 'internal-diagnostics' }, { status: provider.readStatus })
+        return Response.json(
+          { error: 'internal-diagnostics' },
+          { status: provider.readStatus, headers: provider.headers },
+        )
       if (parsed.pathname === '/emails/receiving')
         return Response.json({ data: [message], has_more: provider.more })
-      if (parsed.pathname === '/emails/receiving/' + id) return Response.json(message)
+      if (parsed.pathname === '/emails/receiving/' + id) {
+        await provider.duringDetail?.()
+        return Response.json(message)
+      }
     }
     if (request.url === 'https://api.resend.com/emails' && request.method === 'POST') {
-      provider.sends.push({ headers: request.headers, data: await request.json() })
+      const raw = await request.text()
+      provider.sends.push({ headers: request.headers, data: JSON.parse(raw), raw })
+      provider.onDispatch?.()
       if (provider.loseReceipt) throw new TypeError('Disconnected after the provider accepted mail')
       return Response.json(
         provider.sendStatus === 200 ? { id: provider.receipt } : { error: 'internal-diagnostics' },
-        { status: provider.sendStatus },
+        { status: provider.sendStatus, headers: provider.headers },
       )
     }
     throw new Error('Unexpected provider request')
@@ -111,9 +121,10 @@ async function setup(t) {
     const expected = Array.isArray(status) ? status : [status]
     assert.ok(expected.includes(response.status), path + ': ' + (result.error ?? response.status))
     assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    provider.retryAfter = response.headers.get('retry-after')
     assert.doesNotMatch(
       JSON.stringify(result),
-      /internal-diagnostics|internal-header|private HTML|read-fixture|send-fixture/,
+      /internal-diagnostics|internal-header|private HTML|read-fixture|send-fixture|payload_digest|payloadDigest/,
     )
     if (response.status >= 400) assert.deepEqual(Object.keys(result), ['error'])
     return result
@@ -537,6 +548,8 @@ function addHistoricalCopy(db, { sentAt, body = reply.body, recipient = to }) {
 }
 
 test('a historical accepted twin blocks the unresolved key without erasing its history', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   const { api, send, provider, db } = await setup(t)
   provider.sendStatus = 429
   await send(reply, 429)
@@ -546,8 +559,12 @@ test('a historical accepted twin blocks the unresolved key without erasing its h
   assert.equal(history.pending[0].retryBlocked, true)
   assert.equal(history.replies[0].requestId, accepted.requestId)
   assert.match((await send(reply, 409)).error, /matching reply/)
-  await send({ ...reply, requestId: crypto.randomUUID() }, 409)
+  const duplicate = { ...reply, requestId: crypto.randomUUID() }
+  await send(duplicate, 429)
+  assert.equal(provider.retryAfter, '1')
   assert.equal((await send(accepted)).requestId, accepted.requestId)
+  now += 1000
+  await send(duplicate, 409)
   assert.equal(provider.sends.length, 1)
   await send({ ...reply, body: 'A different follow-up', requestId: crypto.randomUUID() })
   assert.equal(provider.sends.length, 2)
@@ -583,4 +600,250 @@ test('retry conflicts cannot age out while the original key remains valid', asyn
   assert.equal((await api(thread)).pending[0].retryBlocked, true)
   await send(pending, 409)
   assert.equal(provider.sends.length, 0)
+})
+
+test('a pending reply is bound to the exact reviewed provider request before dispatch', async (t) => {
+  const { env, send, api, provider, db } = await setup(t)
+  const original = structuredClone(provider.message)
+  const from = env.ALERT_FROM
+  const draft = { ...reply, body: 'Thank you!\nRésumé • “plan”' }
+  const saved = () => db.prepare('SELECT * FROM inbox_replies').get()
+  let reserved
+  provider.onDispatch = () => {
+    reserved = saved()
+  }
+  provider.loseReceipt = true
+  await send(draft, 502)
+  provider.loseReceipt = false
+  const [first] = provider.sends
+  const digest = createHash('sha256').update(first.raw).digest('hex')
+  assert.equal(reserved.payload_digest, digest)
+  assert.equal(reserved.sent_at, null)
+  assert.deepEqual(saved(), reserved)
+  const peer = await openProfile(env.DB, 'owner', 'instructor', '')
+  const retry = (status) => api(thread + '/reply', status, { token: peer.token, body: draft })
+  const pending = async () => {
+    const detail = await api(thread)
+    assert.ok(!JSON.stringify(detail).includes(digest))
+    assert.equal(detail.pending.length, 1)
+    return detail.pending[0]
+  }
+  for (const change of [
+    () => {
+      env.ALERT_FROM = 'New name <' + mailbox + '>'
+    },
+    () => {
+      provider.message.subject = 'Different'
+    },
+    () => {
+      provider.message.message_id = '<new@example.edu>'
+    },
+    () => {
+      provider.message.headers.References = '<changed@example.org>'
+    },
+    () => {
+      delete provider.message.headers.References
+    },
+    () => {
+      provider.message.reply_to = ['changed@example.edu']
+    },
+  ]) {
+    change()
+    assert.equal((await pending()).payloadChanged, true)
+    const { error } = await retry(409)
+    assert.ok(!error.includes(digest))
+    assert.deepEqual(saved(), reserved)
+    assert.equal(provider.sends.length, 1)
+    env.ALERT_FROM = from
+    Object.assign(provider.message, structuredClone(original))
+    assert.equal((await pending()).payloadChanged, undefined)
+  }
+
+  // A different mailbox may contain the same message ID. Never reuse a
+  // request ID across those mailboxes or disclose the other pending body.
+  env.ALERT_FROM = 'new@notify.example.org'
+  provider.message.to = [env.ALERT_FROM]
+  assert.deepEqual((await api(thread)).pending, [])
+  await retry(409)
+  assert.equal(provider.sends.length, 1)
+  env.ALERT_FROM = from
+  provider.message.to = [mailbox]
+
+  const setDigest = db.prepare('UPDATE inbox_replies SET payload_digest=? WHERE request_id=?')
+  for (const value of [null, 'short', '0'.repeat(64)]) {
+    setDigest.run(value, requestId)
+    assert.equal((await pending()).payloadChanged, true)
+    assert.match((await retry(409)).error, /could not be verified/)
+    assert.equal(saved().payload_digest, value)
+    assert.equal(provider.sends.length, 1)
+  }
+  setDigest.run(digest, requestId)
+  const receipt = await retry(200)
+  assert.equal(provider.sends.length, 2)
+  assert.equal(provider.sends[1].raw, first.raw)
+  assert.equal(
+    provider.sends[1].headers.get('idempotency-key'),
+    first.headers.get('idempotency-key'),
+  )
+  assert.deepEqual((await api(thread)).pending, [])
+
+  // An accepted legacy receipt remains readable without another preflight.
+  setDigest.run(null, requestId)
+  env.ALERT_FROM = 'Changed <' + mailbox + '>'
+  provider.message.subject = 'Another subject'
+  provider.readStatus = 503
+  const reads = provider.reads.length
+  assert.deepEqual(await retry(200), receipt)
+  assert.equal(provider.reads.length, reads)
+  assert.equal(provider.sends.length, 2)
+})
+
+test('inbox rate limits survive tab changes, keep the longest wait and allow receipt checks', async (t) => {
+  let now = Date.parse('2031-01-03T00:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const { api, env, provider, db, send, learner } = await setup(t)
+  const peer = await openProfile(env.DB, 'owner', 'instructor', '')
+  env.ACHIEVA_TEST_TO = 'owner@example.edu'
+  const receipt = await send()
+  const another = { ...reply, requestId: crypto.randomUUID(), body: 'Follow up.' }
+  const post = () => api(thread + '/reply', 429, { token: peer.token, body: another })
+  provider.readStatus = 429
+  provider.headers = { 'Retry-After': '30' }
+  const limited = await api('inbox', 429)
+  assert.match(limited.error, /429/)
+  assert.ok(limited.error.includes(new Date(now + 30_000).toUTCString()))
+  assert.equal(provider.retryAfter, '30')
+  env.DB = localDatabase(db)
+  provider.readStatus = 200
+  const before = provider.reads.length
+  await post()
+  assert.equal(provider.retryAfter, '30')
+  await api('test-delivery', 429, { body: {} })
+  await api(thread + '/reply', 403, { token: learner.token, body: another })
+  assert.equal(provider.retryAfter, null)
+  assert.deepEqual(await send(), receipt)
+  assert.equal(provider.reads.length, before)
+  assert.equal(provider.sends.length, 1)
+  assert.deepEqual((await api(thread)).replies, [receipt])
+  assert.equal((await api('inbox')).messages[0].replied, true)
+
+  now += 7000
+  provider.readStatus = 429
+  provider.headers = { 'Retry-After': '2' }
+  await api(thread, 429)
+  assert.equal(provider.retryAfter, '23')
+  provider.headers = { 'Retry-After': new Date(now + 47_000).toUTCString() }
+  await api(thread, 429)
+  assert.equal(provider.retryAfter, '47')
+  const reads = provider.reads.length
+  now += 46_999
+  await post()
+  assert.equal(provider.retryAfter, '1')
+  assert.equal(provider.reads.length, reads)
+  now++
+  provider.headers = { 'Retry-After': '17' }
+  await post()
+  assert.equal(provider.retryAfter, '17')
+  assert.equal(provider.reads.length, reads + 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 1)
+  assert.equal(provider.sends.length, 1)
+})
+
+test('reply and owner delivery limits share a clock and only an explicit retry resumes the original request', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { api, env, provider, db, send } = await setup(t)
+  env.ACHIEVA_TEST_TO = 'owner@example.edu'
+  const peer = await openProfile(env.DB, 'owner', 'instructor', '')
+  provider.sendStatus = 429
+  provider.headers = { 'Retry-After': '3' }
+  await send(reply, 429)
+  assert.equal(provider.retryAfter, '3')
+  const first = provider.sends[0]
+  const pending = (await api(thread)).pending
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].requestId, requestId)
+  const before = provider.reads.length
+  provider.sendStatus = 200
+  const other = { ...reply, requestId: crypto.randomUUID(), body: 'Different.' }
+  await send(other, 429)
+  await api('test-delivery', 429, { body: {} })
+  now += 2999
+  await send(reply, 429)
+  assert.equal(provider.retryAfter, '1')
+  assert.equal(provider.reads.length, before)
+  now++
+  assert.equal(provider.sends.length, 1)
+  assert.deepEqual((await api(thread)).pending, pending)
+  const accepted = await api(thread + '/reply', 200, { token: peer.token, body: reply })
+  assert.equal(provider.retryAfter, null)
+  assert.equal(provider.sends.length, 2)
+  const retry = provider.sends[1]
+  assert.equal(retry.raw, first.raw)
+  assert.equal(retry.headers.get('idempotency-key'), first.headers.get('idempotency-key'))
+  assert.deepEqual((await api(thread)).pending, [])
+
+  provider.sendStatus = 429
+  provider.headers = { 'Retry-After': '9' }
+  await api('test-delivery', 429, { body: {} })
+  assert.deepEqual(provider.sends[2].data.to, [env.ACHIEVA_TEST_TO])
+  const reads = provider.reads.length
+  await send(other, 429)
+  assert.equal(provider.retryAfter, '9')
+  assert.deepEqual(await send(), accepted)
+  assert.equal(provider.reads.length, reads)
+  assert.equal(provider.sends.length, 3)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 1)
+})
+
+test('connection and concurrent read limits prevent a new reply reservation during preflight', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { api, provider, env, db, send } = await setup(t)
+  delete env.RESEND_INBOX_API_KEY
+  env.ACHIEVA_INBOX_WRAP_KEY = wrapKey
+  provider.readStatus = 429
+  provider.headers = { 'Retry-After': '8' }
+  await api('inbox/connect', 429, { body: { key } })
+  assert.equal(provider.retryAfter, '8')
+  assert.equal((await api('inbox/connection')).connected, false)
+  provider.readStatus = 200
+  await api('inbox/connect', 200, { body: { key } })
+  await send(reply, 429)
+  assert.equal(provider.retryAfter, '8')
+  now += 8000
+  provider.duringDetail = async () => {
+    provider.readStatus = 429
+    provider.headers = { 'Retry-After': '6' }
+    await api('inbox', 429)
+    provider.readStatus = 200
+  }
+  await send(reply, 429)
+  assert.equal(provider.retryAfter, '6')
+  assert.equal(provider.sends.length, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 0)
+})
+
+test('a pause arriving after reservation still prevents dispatch and keeps the reviewed reply retryable', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { db, send, provider, api } = await setup(t)
+  // Inject the shared pause at exactly the point a different request could
+  // publish it, when our reservation becomes visible before the provider call.
+  db.exec(`CREATE TEMP TRIGGER concurrent_pause AFTER INSERT ON inbox_replies
+    BEGIN
+      INSERT INTO mail_backoff (channel, retry_after) VALUES ('resend', NEW.created_at + 5000);
+    END`)
+  await send(reply, 429)
+  assert.equal(provider.retryAfter, '5')
+  assert.equal(provider.sends.length, 0)
+  const { pending } = await api(thread)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].requestId, requestId)
+  assert.equal(pending[0].payloadChanged, undefined)
+  now += 5000
+  assert.equal((await send()).requestId, requestId)
+  assert.equal(provider.sends.length, 1)
+  assert.equal(provider.sends[0].headers.get('idempotency-key'), 'achieva-inbox/' + requestId)
+  assert.deepEqual((await api(thread)).pending, [])
 })

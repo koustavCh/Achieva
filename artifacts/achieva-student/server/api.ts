@@ -1,19 +1,22 @@
+import { heldUntil, mailHold } from './mail-backoff'
 import { inbox, type InboxEnv } from './inbox'
 import { reconcileRiskReads, riskSnapshot } from '../src/academic/risk-reads'
-import type { WorkspaceUpdate } from '../src/academic/workspace-update'
+import { sameRecords, type WorkspaceUpdate } from '../src/academic/workspace-update'
 import { seedData } from '../src/academic/seed'
 import type { Data, State } from '../src/academic/types'
 import { captureGradeRisk } from './grade-risk'
 import {
   configured,
   deliverySetup,
+  deferMail,
   testDelivery,
   deliver,
   reconcile,
   recoverInterrupted,
+  reservePayload,
   readSelection,
   rememberMailTitles,
-  visibleMail,
+  verifiedMail,
   type Provider,
 } from './mail'
 import { object, Problem, validate } from './validation'
@@ -191,6 +194,7 @@ export async function handleApi(
         throw new Problem('Invalid preview action.')
       const previousTemplate = JSON.stringify(state.data.mailTemplate)
       const targets = sending ? readSelection(body.selection) : undefined
+      let unchanged = false
       if (sending) {
         if (Object.keys(body).some((key) => !['version', 'selection'].includes(key)))
           throw new Problem('Invalid delivery request.')
@@ -246,35 +250,59 @@ export async function handleApi(
         reopenRescheduledAlerts(state.data, body.data)
         reconcileReads(body.data)
         captureGradeRisk(state.data, body.data, now)
+        // Compare the validated records, including server-owned grade history.
+        // A no-op must not consume a revision or trigger an automatic delivery.
+        const edits = body.changes as WorkspaceUpdate | undefined
+        unchanged =
+          !body.preview &&
+          !edits?.alerts?.length &&
+          sameRecords(state.data, body.data)
         state.data = body.data
         if (!emailConfigured && state.data.emailEnabled) {
           throw new Problem('Configure the email provider before enabling live delivery.')
         }
       }
-      state.mail = reconcile(
-        state.data,
-        state.mail,
-        emailConfigured &&
-          !body.preview &&
-          previousTemplate === JSON.stringify(state.data.mailTemplate),
-        retry ? (body.id as string) : undefined,
-        now,
-        targets,
-        mailAction,
-      )
-      // Claim the outbox atomically with the data update. Losing writers never send.
-      usedBytes = await writeStored(env.DB, userId, state)
-      const queued = state.mail.filter((m) => m.status === 'queued')
-      if (queued.length) {
-        await Promise.all(queued.map((m) => deliver(m, env)))
+      if (unchanged) {
+        usedBytes = storageUsed(state)
+      } else {
+        state.mail = reconcile(
+          state.data,
+          state.mail,
+          emailConfigured &&
+            !body.preview &&
+            previousTemplate === JSON.stringify(state.data.mailTemplate),
+          retry ? (body.id as string) : undefined,
+          now,
+          targets,
+          mailAction,
+        )
+        // Claim the outbox atomically with the data update. Losing writers never send.
+        let queued = state.mail.filter((m) => m.status === 'queued')
+        if (queued.length) {
+          // Preserve ordinary academic edits while provider traffic is paused.
+          const hold = Math.max((await mailHold(env.DB)) ?? 0, ...queued.map((m) => m.retryAfter ?? 0))
+          if (hold > Date.now()) {
+            if (mailAction) throw heldUntil(hold)
+            for (const entry of queued) deferMail(entry, hold)
+            queued = []
+          }
+        }
+        await Promise.all(queued.map((m) => reservePayload(m, env)))
         usedBytes = await writeStored(env.DB, userId, state)
+        if (queued.length) {
+          // Another tab can encounter a limit while the claim is being saved.
+          const hold = await mailHold(env.DB)
+          if (hold) for (const entry of queued) deferMail(entry, hold)
+          else await Promise.all(queued.map((m) => deliver(m, env)))
+          usedBytes = await writeStored(env.DB, userId, state)
+        }
       }
     }
     return Response.json(
       {
         ...state,
         profile,
-        mail: visibleMail(state.mail),
+        mail: await verifiedMail(state.mail, env, emailConfigured ? await mailHold(env.DB) : undefined),
         emailConfigured,
         deliverySetup: deliverySetup(env, signedInEmail),
         ownerName,
@@ -284,11 +312,21 @@ export async function handleApi(
     )
   } catch (error) {
     const known = error instanceof Problem
+    const retryAfter = known && error.status === 429 ? error.retryAfter : undefined
     return Response.json(
       {
         error: known ? error.message : 'Workspace temporarily unavailable. Refresh and try again.',
       },
-      { status: known ? error.status : 503, headers },
+      {
+        status: known ? error.status : 503,
+        headers:
+          retryAfter === undefined
+            ? headers
+            : {
+                ...headers,
+                'Retry-After': String(Math.max(0, Math.ceil((retryAfter - Date.now()) / 1000))),
+              },
+      },
     )
   }
 }

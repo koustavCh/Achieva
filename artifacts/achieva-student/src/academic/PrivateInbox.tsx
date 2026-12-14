@@ -3,7 +3,7 @@ import { Inbox } from './Inbox'
 import { useWorkspace } from './workspace'
 
 export function PrivateInbox() {
-  const { inboxRequest } = useWorkspace()
+  const { inboxRequest, inboxDrafts } = useWorkspace()
   const [connected, setConnected] = useState<boolean>()
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
@@ -14,16 +14,22 @@ export function PrivateInbox() {
     const controller = new AbortController()
     const { signal } = controller
     setError('')
+    setConnected(undefined)
     inboxRequest<{ connected: boolean }>('/api/inbox/connection', { signal }).then(
       (result) => {
-        if (!signal.aborted) setConnected(result.connected)
+        if (signal.aborted) return
+        if (!result.connected && inboxDrafts) {
+          inboxDrafts.mailbox = ''
+          inboxDrafts.drafts = new Map()
+        }
+        setConnected(result.connected)
       },
       (reason) => {
         if (!signal.aborted) setError(reason.message)
       },
     )
     return () => controller.abort()
-  }, [inboxRequest, attempt])
+  }, [inboxRequest, inboxDrafts, attempt])
 
   if (connected) return <Inbox />
   return (

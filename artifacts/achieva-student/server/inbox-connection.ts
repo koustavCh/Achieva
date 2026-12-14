@@ -49,7 +49,7 @@ export async function connect(box: Mailbox, key: unknown) {
   if ((await connectionStatus(box)).connected) throw conflict()
   if (typeof key !== 'string' || !/^re_[a-zA-Z0-9_-]{16,190}$/.test(key))
     throw new Problem('Enter the Resend key created for incoming email.')
-  await listInbound(key, box.address)
+  await listInbound(key, box.address, undefined, box.db)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const data = await crypto.subtle.encrypt(
     params(box, iv),

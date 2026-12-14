@@ -1,5 +1,6 @@
 import { displayCourses } from './course-identity.ts'
-import type { Data } from './types.ts'
+import { studentTaskLabel } from './task-details.ts'
+import { isAssigned, type Data, type Student } from './types.ts'
 
 export function sectionDependencies(data: Data, id: string) {
   return {
@@ -26,17 +27,32 @@ export function removeEmptyCourse(data: Data, id: string) {
 
 // Only project the records used for display. Saves always start from the full snapshot.
 // Keep all student identities and their original enrollments for edit and deletion checks.
-export function activeWorkspace(data: Data): Data {
-  const hidden = new Set(data.courses.filter((c) => c.archived).map((c) => c.id))
-  const courses = displayCourses(data.courses.filter((c) => !c.archived))
-  if (!hidden.size) return { ...data, courses }
-  const excluded = new Set(data.tasks.filter((t) => hidden.has(t.courseId)).map((t) => t.id))
+export function activeWorkspace(data: Data, learner?: Student): Data {
+  // Student preview and sign-in use the same sections and titles, regardless
+  // of the current course filter or other sections in the instructor's catalog.
+  const hidden = new Set(
+    data.courses
+      .filter((c) => c.archived || (learner && !learner.courseIds.includes(c.id)))
+      .map((c) => c.id),
+  )
+  const courses = displayCourses(data.courses.filter((c) => !hidden.has(c.id)), !!learner)
+  if (!hidden.size && !learner?.enrolledAt) return { ...data, courses }
+  const excluded = new Set(
+    data.tasks
+      .filter((t) => hidden.has(t.courseId) || (learner && !isAssigned(learner, t)))
+      .map((t) => t.id),
+  )
+  const tasks = data.tasks.filter((t) => !excluded.has(t.id))
   const visible = (r: { courseId?: string; taskId?: string }) =>
     !hidden.has(r.courseId ?? '') && !excluded.has(r.taskId ?? '')
   return {
     ...data,
     courses,
-    tasks: data.tasks.filter(visible),
+    // Preserve the Gradebook reference for a visible assignment whose
+    // otherwise identical sibling predates this student's enrollment.
+    tasks: learner?.enrolledAt
+      ? tasks.map((t) => studentTaskLabel(t, data.tasks, tasks))
+      : tasks,
     grades: data.grades.filter(visible),
     plans: data.plans.filter(visible),
     reminders: data.reminders.filter(visible),

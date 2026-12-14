@@ -1,6 +1,6 @@
 import { taskQualifier } from './task-details'
 import { courseLabels } from './signal-task-labels'
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo } from 'react'
 import {
   Activity,
   Users,
@@ -25,7 +25,7 @@ import {
   YAxis,
 } from 'recharts'
 import { CourseFilter } from './CourseFilter'
-import { studentLabel } from './student-identity'
+import { initial, studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
 import { sessionWhen, timeReferences } from './planner-time'
 import { setPlanDone } from './plan-actions'
@@ -43,7 +43,7 @@ import {
   type Student,
 } from './types'
 import { MODEL_INFO, riskPercent } from './risk'
-import { useWorkspace, Modal } from './workspace'
+import { useMenuDismissal, useWorkspace, Modal } from './workspace'
 import { gradeTrends, trendStyles } from './grade-trends'
 import './student-overview.css'
 
@@ -96,20 +96,7 @@ function useOverview() {
 function AddMenu() {
   const { navigate, view, data, scope, student } = useWorkspace()
   const [visible, show] = useState(false)
-  useEffect(() => {
-    const outside = (e: Event) => {
-      if (!(e.target as Element).closest('.quickAdd')) show(false)
-    }
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') show(false)
-    }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', esc)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', esc)
-    }
-  }, [])
+  const trigger = useMenuDismissal(visible, () => show(false))
   if (view === 'student')
     return (
       <button
@@ -124,7 +111,12 @@ function AddMenu() {
   const gradeHint = visible ? gradeEntryHint(data.students, data.tasks, scope) : ''
   return (
     <div className="quickAdd">
-      <button className="btn primary" aria-expanded={visible} onClick={() => show(!visible)}>
+      <button
+        ref={trigger}
+        className="btn primary"
+        aria-expanded={visible}
+        onClick={() => show(!visible)}
+      >
         <Plus size={18} />
         Add new
         <ChevronDown size={15} />
@@ -256,6 +248,8 @@ function CourseAverages({
   )
 }
 
+const trendValue = (value: number) => (Number.isInteger(value) ? value + '%' : meanLabel(value))
+
 function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] }) {
   const [weeks, setWeeks] = useState(8)
   const { view } = useWorkspace()
@@ -322,7 +316,7 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
           </span>
         </div>
       )}
-      <div className="gradeChart" aria-label="Average grade percentages by week ending">
+      <div className="gradeChart">
         {!marks.length ? (
           <div className="blank">
             {personal
@@ -331,7 +325,12 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={series} margin={{ top: 9, left: 0, right: 20, bottom: 1 }}>
+            <AreaChart
+              accessibilityLayer
+              aria-label="Average grades by week. Use the left and right arrow keys to explore weeks."
+              data={series}
+              margin={{ top: 9, left: 0, right: 20, bottom: 1 }}
+            >
               <defs>
                 {shown.map((kind) => (
                   <linearGradient key={kind} id={'grade' + kind} x1="0" y1="0" x2="0" y2="1">
@@ -361,7 +360,7 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
               <Tooltip
                 isAnimationActive={false}
                 labelFormatter={(v) => 'Week ending ' + v}
-                formatter={(v: number) => (Number.isInteger(v) ? v + '%' : meanLabel(v))}
+                formatter={trendValue}
                 contentStyle={{
                   border: '1px solid #e2e6ee',
                   borderRadius: 13,
@@ -390,6 +389,29 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
         <p className="trendHint">
           Weekly averages use task due dates. Select a type to hide or show it.
         </p>
+      )}
+      {marks.length > 0 && (
+        <details className="trendValues">
+          <summary>Weekly grade values</summary>
+          <div className="trendWeeks" role="region" aria-label="Weekly grade values" tabIndex={0}>
+            <dl>
+              {series.map((point) => (
+                <div key={point.name}>
+                  <dt>Week ending {point.name}</dt>
+                  {shown.map((kind) => {
+                    const { label } = trendStyles[kind]
+                    const value = point[label]
+                    return (
+                      <dd key={kind}>
+                        {label} <strong>{value === null ? 'No grades' : trendValue(value)}</strong>
+                      </dd>
+                    )
+                  })}
+                </div>
+              ))}
+            </dl>
+          </div>
+        </details>
       )}
     </section>
   )
@@ -510,10 +532,12 @@ function Identity({ s, index }: { s: Student; index: number }) {
     >
       <span aria-hidden="true" style={{ background: tones[index % tones.length], flexShrink: 0 }}>
         {s.name
+          .trim()
           .split(/\s+/)
           .slice(0, 2)
-          .map((n) => n[0])
-          .join('')}
+          .map(initial)
+          .join('')
+          .toUpperCase()}
       </span>
       {studentLabel(s, data.students)}
     </span>
@@ -610,7 +634,7 @@ function Upcoming({
       {!!overdue?.length && <PastDue tasks={overdue} />}
       <div className="acTitle">
         <h2>Upcoming tasks</h2>
-        <button className="textLink" onClick={onOpen}>
+        <button className="textLink" aria-label="View all upcoming tasks" onClick={onOpen}>
           View all
         </button>
       </div>
@@ -871,7 +895,11 @@ export function Overview() {
           <section className="panel watchPanel">
             <div className="acTitle">
               <h2>Students to watch</h2>
-              <button className="textLink" onClick={() => navigate('/risk')}>
+              <button
+                className="textLink"
+                aria-label="View all student risk signals"
+                onClick={() => navigate('/risk')}
+              >
                 View all
               </button>
             </div>

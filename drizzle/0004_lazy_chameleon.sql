@@ -1,0 +1,1 @@
+ALTER TABLE `inbox_replies` ADD `payload_digest` text;

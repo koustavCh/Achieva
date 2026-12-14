@@ -29,6 +29,7 @@ import {
 import { useWorkspace, Modal } from './workspace'
 import { CourseFilter } from './CourseFilter'
 import { initial, studentLabel } from './student-identity'
+import { listViewer } from './profile-client'
 import {
   courseSummary,
   courseMatches,
@@ -120,14 +121,16 @@ function WeekPicker({
 }
 
 export function Courses() {
-  const { data, catalog, view, student, scope, navigate, setCourseId } = useWorkspace()
+  const { data, catalog, profile, view, student, scope, navigate, setCourseId } = useWorkspace()
   const learner = view === 'student'
-  const menuKey = 'ach-course-list-' + (learner ? student?.id : view)
+  const viewer = listViewer(profile, view, student?.id)
+  const menuKey = 'ach-course-list-' + viewer
+  const archiveKey = 'ach-archive-' + viewer
   const params = new URLSearchParams(location.search)
   const visit = overviewCourseVisit(params, learner ? student?.id : undefined, scope)
   const listPath = visit ? '/courses?from=overview' : '/courses'
   const selected = readCourseLink(location.pathname, params)
-  const listKey = visit ?? menuKey
+  const listKey = visit ? JSON.stringify([viewer, visit]) : menuKey
   const [options, setOptions] = useState(() => {
     try {
       const saved = history.state?.courseList
@@ -171,14 +174,14 @@ export function Courses() {
   }, [creating])
   const [archived, setArchived] = useState(() => {
     try {
-      return teach && sessionStorage.getItem('ach-archive') === 'yes'
+      return teach && sessionStorage.getItem(archiveKey) === 'yes'
     } catch {
       return false
     }
   })
   const showArchive = (value: boolean) => {
     try {
-      sessionStorage.setItem('ach-archive', value ? 'yes' : 'no')
+      sessionStorage.setItem(archiveKey, value ? 'yes' : 'no')
     } catch {
       /* optional */
     }

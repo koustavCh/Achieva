@@ -12,20 +12,18 @@ export const trendStyles = {
 type Point = { name: string } & Record<(typeof trendStyles)[Kind]['label'], number | null>
 type Mark = { task: Pick<Task, 'due' | 'kind'>; pct: number }
 
-// A week contains seven local dates, including the final day. Advance dates
-// rather than milliseconds so the buckets also cover clock changes.
+// Build every boundary from its own local date. When a week starts at 01:00
+// because the clock skipped midnight, adjacent weeks still start at midnight.
 export function gradeTrends(grades: Mark[], weeks: number, now: number) {
-  const end = new Date(now)
-  end.setHours(0, 0, 0, 0)
-  end.setDate(end.getDate() + 1)
+  const today = new Date(now)
+  const boundary = (offset: number) =>
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset)
   const dated = grades.map(({ task, pct }) => ({ at: Date.parse(task.due), kind: task.kind, pct }))
   return Array.from({ length: weeks }, (_, i): Point => {
-    const next = new Date(end)
-    next.setDate(next.getDate() - 7 * (weeks - i - 1))
-    const first = new Date(next)
-    first.setDate(next.getDate() - 7)
-    const last = new Date(next)
-    last.setDate(last.getDate() - 1)
+    const endingDay = (i + 1 - weeks) * 7
+    const first = boundary(endingDay - 6)
+    const last = boundary(endingDay)
+    const next = boundary(endingDay + 1)
     const current = new Map<Kind, number[]>()
     for (const { at, kind, pct } of dated) {
       if (at >= +first && at < +next) {

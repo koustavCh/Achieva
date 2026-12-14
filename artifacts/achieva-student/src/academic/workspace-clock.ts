@@ -1,4 +1,9 @@
-import { mailPair as pair, openHighRisks, reservationExpiresAt } from './mail-policy.ts'
+import {
+  mailPair as pair,
+  openHighRisks,
+  previewRestarted,
+  reservationExpiresAt,
+} from './mail-policy.ts'
 import { profileHeaders } from './profile-client.ts'
 import type { Data, Mail, Reminder, Risk, State, Task } from './types.ts'
 
@@ -23,22 +28,33 @@ export function nextWorkspaceTick(
     if (at > now && at < next) next = at
   }
   for (const entry of mail) {
-    if (entry.status !== 'queued') continue
-    const expiry = reservationExpiresAt(entry)
-    if (expiry > now && expiry < next) next = expiry
+    if (entry.status === 'sent') continue
+    // Waking a review only refreshes its controls. Sending remains a user action.
+    const expiry = entry.status === 'queued' ? reservationExpiresAt(entry) : entry.retryAfter
+    if (expiry !== undefined && expiry > now && expiry < next) next = expiry
   }
   return next
 }
 
 // Mirrors the open-task criterion used by the outbox. Accepted receipts can
 // remain in history after a task closes and also satisfy a current high risk.
-export function previewsMatch(data: Data, risks: Risk[], mail: Mail[], now = Date.now()) {
-  const open = new Set(openHighRisks(data, risks).map(pair))
+export function previewsMatch(
+  data: Data,
+  risks: Risk[],
+  mail: Mail[],
+  now = Date.now(),
+  highSince?: ReadonlyMap<Risk, number>,
+) {
+  const open = new Map(openHighRisks(data, risks).map((risk) => [pair(risk), highSince?.get(risk)]))
   for (const entry of mail) {
     // Expiring a claim changes its read-time status without a version bump.
     // Force an authenticated, read-only refresh even if every risk pair matches.
     if (entry.status === 'queued' && now >= reservationExpiresAt(entry)) return false
-    if (!open.delete(pair(entry)) && entry.status !== 'sent') return false
+    // A sleeping tab may miss the entire Low interval and wake to the same
+    // set of High pairs. Only an unattempted preview starts a new interval.
+    const key = pair(entry)
+    if (previewRestarted(entry, open.get(key))) return false
+    if (!open.delete(key) && entry.status !== 'sent') return false
   }
   return open.size === 0
 }
@@ -50,6 +66,7 @@ export async function readUpdatedPreviews(
   risks: Risk[],
   signal: AbortSignal,
   token?: string,
+  highSince?: ReadonlyMap<Risk, number>,
 ) {
   const response = await fetch('/api/state', {
     method: 'GET',
@@ -67,7 +84,7 @@ export async function readUpdatedPreviews(
   ) {
     throw new Error('The workspace changed. Reload to see the latest risk email previews.')
   }
-  if (!previewsMatch(snapshot.data, risks, updated.mail)) {
+  if (!previewsMatch(snapshot.data, risks, updated.mail, Date.now(), highSince)) {
     throw new Error('Risk email previews are still updating.')
   }
   return updated.mail

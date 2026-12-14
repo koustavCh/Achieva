@@ -7,10 +7,16 @@ const key = (risk: Risk) => 'risk:' + risk.studentId + ':' + risk.taskId
 // Previously posted grades can become eligible at their deadlines while a tab
 // is asleep. Compare each read receipt with the current uninterrupted High
 // interval, even if the learner never saw the intervening lower band.
-export function riskSnapshot(data: Data, now: number, studentId?: string) {
-  const since = data.riskReadAt ? new Map<Risk, number>() : undefined
+export function riskSnapshot(
+  data: Data,
+  now: number,
+  studentId?: string,
+  includePreviewTimes = false,
+) {
+  const since = data.riskReadAt || includePreviewTimes ? new Map<Risk, number>() : undefined
   const risks = calculateRisks(data, now, since)
-  if (!since || !data.riskReadAt) return { data, risks }
+  const highSince = includePreviewTimes ? since : undefined
+  if (!since || !data.riskReadAt) return { data, risks, highSince }
   const expired = new Set(Object.keys(data.riskReadAt))
   for (const [risk, start] of since) {
     const id = key(risk)
@@ -20,12 +26,12 @@ export function riskSnapshot(data: Data, now: number, studentId?: string) {
     const own = new Set(risks.filter((r) => r.studentId === studentId).map(key))
     for (const id of expired) if (!own.has(id)) expired.delete(id)
   }
-  if (!expired.size) return { data, risks }
+  if (!expired.size) return { data, risks, highSince }
   const current = { ...data, dismissed: data.dismissed.filter((id) => !expired.has(id)) }
   current.riskReadAt = { ...data.riskReadAt }
   for (const id of expired) delete current.riskReadAt[id]
   if (!Object.keys(current.riskReadAt).length) delete current.riskReadAt
-  return { data: current, risks }
+  return { data: current, risks, highSince }
 }
 
 export function riskIntervals(data: Data, now: number, studentId?: string) {

@@ -10,6 +10,23 @@ export type WorkspaceUpdate = {
 }
 const key = (g: Grade) => JSON.stringify([g.studentId, g.taskId])
 
+// Object field order and absent optional values are not edits. Collection
+// order is meaningful. Compare the same JSON data on both sides of a save.
+export function sameRecords(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left))
+    return Array.isArray(right) && left.length === right.length &&
+      left.every((v, i) => sameRecords(v, right[i]))
+  if (Array.isArray(right)) return false
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  for (const k of Object.keys(a)) {
+    if (!sameRecords(a[k], Object.hasOwn(b, k) ? b[k] : undefined)) return false
+  }
+  return Object.keys(b).every((k) => b[k] === undefined || Object.hasOwn(a, k))
+}
+
 // Only changed collections and grade pairs travel to the server. Unchanged
 // grades and all historical predictions stay on the server during an edit.
 export function workspaceUpdate(
@@ -30,7 +47,7 @@ export function workspaceUpdate(
     'mailManual',
     'mailCourses',
   ] as const) {
-    if (JSON.stringify(before[name]) !== JSON.stringify(after[name]))
+    if (!sameRecords(before[name], after[name]))
       Object.assign(fields, { [name]: after[name] })
   }
   const prior = new Map(before.grades.map((g) => [key(g), g]))
@@ -57,4 +74,14 @@ export function workspaceUpdate(
   }
   for (const id of priorReads) alerts.push([id, false])
   return alerts.length ? { fields, grades, alerts } : { fields, grades }
+}
+
+// emailEnabled travels on every patch, even if no setting was changed.
+export function emptyUpdate(before: Data, { fields, grades, alerts }: WorkspaceUpdate) {
+  return (
+    !grades.length &&
+    !alerts?.length &&
+    fields.emailEnabled === before.emailEnabled &&
+    Object.keys(fields).every((key) => key === 'emailEnabled')
+  )
 }

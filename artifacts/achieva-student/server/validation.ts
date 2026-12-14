@@ -7,10 +7,12 @@ import { isAssigned, kinds, maxStudyMinutes, type Data } from '../src/academic/t
 
 export class Problem extends Error {
   status: number
+  retryAfter?: number
 
-  constructor(message: string, status = 422) {
+  constructor(message: string, status = 422, retryAfter?: number) {
     super(message)
     this.status = status
+    this.retryAfter = retryAfter
   }
 }
 

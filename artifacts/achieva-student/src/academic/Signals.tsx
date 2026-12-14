@@ -8,7 +8,7 @@ import {
 } from './mail-list'
 import { PrivateInbox } from './PrivateInbox'
 import { MailSettings } from './MailSettings'
-import { MailReview, deliveryBlock } from './MailReview'
+import { MailReview, deliveryBlock, pauseAdvice, providerPause } from './MailReview'
 import { MailTemplateEditor } from './MailTemplateEditor'
 import { MailPickers, MailSort } from './MailFilters'
 import { deliveryCounts, deliveryExclusion, retryExpired } from './mail-policy'
@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import { MODEL_INFO, riskPercent } from './risk'
 import { earned, RiskExplanation, SavedEstimate } from './RiskExplanation'
-import { taskQualifier } from './task-details'
+import { deviceZone, taskQualifier } from './task-details'
 import { hasCourseQualifier, matchesCourseQuery } from './course-identity'
 import { searchTask, taskTerms } from './workspace-navigation'
 import {
@@ -45,6 +45,7 @@ import {
 } from './signal-deadline'
 import { signalTaskLabels } from './signal-task-labels'
 import { signalId, signalLink } from './signal-link'
+import { listViewer } from './profile-client'
 import { CourseFilter } from './CourseFilter'
 import { searchKey, studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
@@ -85,6 +86,24 @@ function useListLimit(...filters: (string | null)[]) {
   const key = JSON.stringify([scope.match, scope.ids, ...filters])
   useEffect(() => setVisible(pageSize), [key])
   return [visible, () => setVisible((v) => v + pageSize)] as const
+}
+
+// Newly displayed rows precede the paging button. Follow only an explicit
+// request for more results, never a filter reset or restored history entry.
+function useMoreRows(visible: number, append: () => void) {
+  const body = useRef<HTMLTableSectionElement>(null)
+  const next = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const index = next.current
+    next.current = null
+    if (index !== null && index < visible)
+      body.current?.rows[index]?.querySelector<HTMLElement>('input:enabled, button:enabled')?.focus()
+  }, [visible])
+  function showMore() {
+    next.current = visible
+    append()
+  }
+  return [body, showMore] as const
 }
 
 function SearchBox({
@@ -154,15 +173,16 @@ function Summary({ total, shown, show }: { total: number; shown: number; show: (
 }
 
 export function Signals() {
-  const { view, student, data, scope, setCourseId, risks, navigate } = useWorkspace()
+  const { profile, view, student, data, scope, setCourseId, risks, navigate } = useWorkspace()
   const isStudent = view === 'student'
   const personLabel = (s: Student) => (isStudent ? s.name : studentLabel(s, data.students))
+  const zone = deviceZone()
   const taskLabel = useMemo(
     () => signalTaskLabels(data.tasks, data.courses, true),
-    [data.tasks, data.courses],
+    [data.tasks, data.courses, zone],
   )
   const params = new URLSearchParams(window.location.search)
-  const viewer = isStudent ? 'student-' + student?.id : view
+  const viewer = listViewer(profile, view, student?.id)
   const [initial] = useState(() => readSignalList(params, history.state?.riskList, viewer))
   const [level, setLevel] = useState(initial.level)
   const [students, setStudents] = useState(initial.students)
@@ -204,7 +224,9 @@ export function Signals() {
     limit: initial.scopeKey === scopeKey ? initial.limit : pageSize,
   }))
   const visible = page.key === filterKey ? page.limit : pageSize
-  const showMore = () => setPage({ key: filterKey, limit: visible + pageSize })
+  const [body, showMore] = useMoreRows(visible, () =>
+    setPage({ key: filterKey, limit: visible + pageSize }),
+  )
   const scroll = useRef(initial.scopeKey === scopeKey ? initial.scroll : 0)
   useLayoutEffect(() => {
     if (page.key !== filterKey) {
@@ -653,7 +675,7 @@ export function Signals() {
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={body}>
                 {shown.map((r) => (
                   <tr key={r.id} onClick={() => setSelected(r.id)}>
                     {!isStudent && (
@@ -930,7 +952,7 @@ export function Signals() {
   )
 }
 
-function EmailStatus({ mail, task }: { mail: Mail; task?: Task }) {
+function EmailStatus({ mail, task, now }: { mail: Mail; task?: Task; now: number }) {
   const { status } = mail
   const Icon = {
     sent: CheckCheck,
@@ -939,7 +961,7 @@ function EmailStatus({ mail, task }: { mail: Mail; task?: Task }) {
     failed: TriangleAlert,
     preview: MailIcon,
   }[status]
-  const overdue = task && Date.parse(task.due) <= Date.now()
+  const overdue = task && Date.parse(task.due) <= now
   const blocked = mail.retryBlocked || overdue
   return (
     <>
@@ -949,6 +971,9 @@ function EmailStatus({ mail, task }: { mail: Mail; task?: Task }) {
       </span>
       {blocked && status !== 'sent' && status !== 'queued' && (
         <small>{overdue ? 'Past due' : 'Delivery closed'}</small>
+      )}
+      {!blocked && !retryExpired(mail, now) && providerPause(mail, now) && (
+        <small>Provider limit</small>
       )}
     </>
   )
@@ -990,7 +1015,8 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
       history.replaceState({ ...history.state, mailList: { filters, order } }, '')
   }, [view, filters, order])
   const [selected, setSelected] = useState('')
-  const [visible, showMore] = useListLimit(JSON.stringify(filters), JSON.stringify(order))
+  const [visible, append] = useListLimit(JSON.stringify(filters), JSON.stringify(order))
+  const [body, showMore] = useMoreRows(visible, append)
   const restricted = !!scope.ids.length || Object.values(filters).some((v) => v.length > 0)
   const clear = () => {
     setFilters(emptyFilters)
@@ -1017,12 +1043,15 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
   const scoped = mailRows(mail, students, tasks, courses, scope)
   const filtered = listMail(scoped, filters, order)
   const currentDetail = (task?: Task) => (task ? taskQualifier(task, data.tasks) : '')
+  const now = Date.now()
   const chosen = mail.find((m) => m.id === selected)
   const chosenTask = chosen && tasks.get(chosen.taskId)
-  const pastDue = chosenTask && Date.parse(chosenTask.due) <= Date.now()
+  const pastDue = chosenTask && Date.parse(chosenTask.due) <= now
   const recipient = chosen && students.get(chosen.studentId)
   const exclusion = recipient && deliveryExclusion(recipient)
-  const expired = chosen && retryExpired(chosen, Date.now())
+  const expired = chosen && retryExpired(chosen, now)
+  const pause =
+    chosen && !pastDue && !expired && !chosen.retryBlocked && providerPause(chosen, now)
   const waiting = chosen?.status === 'waiting'
   const currentRisk = chosen && risks.find((r) => keyFor(r) === keyFor(chosen))
   const allowed = data.mailCourses
@@ -1031,7 +1060,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
     chosen &&
     chosen.status === 'failed' &&
     enabled &&
-    !deliveryBlock({ m: chosen, task: chosenTask, who: recipient }, allowed, Date.now()) &&
+    !deliveryBlock({ m: chosen, task: chosenTask, who: recipient }, allowed, now) &&
     !data.grades.some((g) => keyFor(g) === keyFor(chosen)) &&
     !data.completed[chosen.studentId]?.includes(chosen.taskId) &&
     currentRisk?.level === 'High'
@@ -1039,7 +1068,8 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
   const selectable = shown.filter(
     (row) =>
       (row.m.status === 'preview' || row.m.status === 'waiting') &&
-      (!enabled || !deliveryBlock(row, allowed, Date.now())),
+      !providerPause(row.m, now) &&
+      (!enabled || !deliveryBlock(row, allowed, now)),
   )
   const choices = new Set(selectable.map((row) => row.m.id))
   const batch = selectable.filter((row) => checked.includes(row.m.id)).map((row) => row.m)
@@ -1184,7 +1214,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                     </th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody ref={body}>
                   {shown.map(({ m, who, task, course, dueLabel, historicalDetail }) => (
                     <tr key={m.id} onClick={() => setSelected(m.id)}>
                       <td className="sgStudent">
@@ -1232,7 +1262,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                       </td>
                       <td className="sgDue">{dateLabel(m.createdAt)}</td>
                       <td className="sgBadge">
-                        <EmailStatus mail={m} task={tasks.get(m.taskId)} />
+                        <EmailStatus mail={m} task={tasks.get(m.taskId)} now={now} />
                       </td>
                       <td className="sgOpen">
                         <button
@@ -1306,7 +1336,7 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
         {chosen && !confirm && !review && (
           <Modal title="Message details" onClose={() => setSelected('')}>
             <div className="sgDetail">
-              <EmailStatus mail={chosen} task={chosenTask} />
+              <EmailStatus mail={chosen} task={chosenTask} now={now} />
               <p>
                 To {chosen.to} · Created {dateLabel(chosen.createdAt)}
                 {chosen.firstAttemptAt && ' · First attempt ' + dateLabel(chosen.firstAttemptAt)}
@@ -1332,7 +1362,8 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                 <p>{chosen.body}</p>
               </article>
               {chosen.status === 'preview' && <p className="sgFine">No email has been sent.</p>}
-              {waiting && !pastDue && !chosen.retryBlocked && (
+              {pause && <p role="status">{pauseAdvice(pause)}</p>}
+              {waiting && !pastDue && !chosen.retryBlocked && !pause && (
                 <p role="status">
                   Review the recipient and task before sending. A changed address or the
                   eight-message limit can put a reminder on hold.
@@ -1365,13 +1396,17 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                   Close
                 </button>
                 {(chosen.status === 'preview' || waiting) && (
-                  <button className="btn primary" onClick={() => setReview([chosen])}>
+                  <button
+                    className="btn primary"
+                    disabled={!!pause}
+                    onClick={() => setReview([chosen])}
+                  >
                     <MailIcon size={16} />{' '}
                     {enabled &&
                     !deliveryBlock(
                       { m: chosen, who: recipient, task: chosenTask },
                       allowed,
-                      Date.now(),
+                      now,
                     )
                       ? 'Review and send'
                       : 'Review reminder'}
@@ -1394,7 +1429,9 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                   ? 'Send the same message to ' +
                     chosen.to +
                     ' again? Check the provider log first if the earlier delivery was uncertain.'
-                  : 'This reminder is no longer eligible for delivery.'}
+                  : pause
+                    ? pauseAdvice(pause)
+                    : 'This reminder is no longer eligible for delivery.'}
               </p>
               <div className="actions">
                 <button className="btn" onClick={() => setConfirm(false)}>

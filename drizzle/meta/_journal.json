@@ -29,6 +29,20 @@
       "when": 1797193800345,
       "tag": "0003_achieva_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797235304254,
+      "tag": "0004_lazy_chameleon",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797235448423,
+      "tag": "0005_icy_doorman",
+      "breakpoints": true
     }
   ]
 }

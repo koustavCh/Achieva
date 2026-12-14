@@ -1,4 +1,6 @@
 import type { InboxMessage, InboxSummary } from '../src/academic/inbox-types'
+import { rateLimitProblem, recordMailLimit } from './mail-backoff'
+import type { Database } from './storage'
 import { object, Problem, validEmail } from './validation'
 
 export type InboundMessage = Omit<InboxMessage, 'replies' | 'pending'> & {
@@ -42,7 +44,7 @@ async function readJson(response: Response) {
   return data
 }
 
-async function receive(key: string, mailbox: string, suffix: string) {
+async function receive(key: string, mailbox: string, suffix: string, db?: Database) {
   if (!validEmail(mailbox) || !key.trim())
     throw new Problem('Check the Achieva inbox settings.', 503)
   try {
@@ -57,7 +59,7 @@ async function receive(key: string, mailbox: string, suffix: string) {
     })
     if (response.ok) return await readJson(response)
     // Provider diagnostics can contain other addresses, headers, and private URLs.
-    await response.body?.cancel()
+    void response.body?.cancel().catch(() => {})
     switch (response.status) {
       case 401:
       case 403:
@@ -65,7 +67,9 @@ async function receive(key: string, mailbox: string, suffix: string) {
       case 404:
         throw missing()
       case 429:
-        throw new Problem('The inbox is busy. Wait a moment and try again.', 429)
+        // Keep reads available during a send hold so an interrupted reply
+        // can still be reconciled. A new provider limit may extend the hold.
+        throw db ? await recordMailLimit(db, response) : rateLimitProblem(response)
       default:
         throw new Problem('Could not retrieve email from the provider. Try again later.', 502)
     }
@@ -128,13 +132,14 @@ export async function listInbound(
   key: string,
   mailbox: string,
   after?: string,
+  db?: Database,
 ): Promise<{ messages: InboxSummary[]; next: string | null }> {
   const query = new URLSearchParams({ to: mailbox, limit: String(pageSize) })
   if (after !== undefined) {
     if (!uuid(after)) throw new Problem('Invalid inbox cursor.', 400)
     query.set('after', after)
   }
-  const result = await receive(key, mailbox, '?' + query)
+  const result = await receive(key, mailbox, '?' + query, db)
   if (
     !Array.isArray(result.data) ||
     result.data.length > pageSize ||
@@ -242,10 +247,11 @@ export async function getInbound(
   key: string,
   mailbox: string,
   id: string,
+  db?: Database,
 ): Promise<InboundMessage> {
   if (!uuid(id)) throw new Problem('Invalid message ID.', 400)
   // CID references keep inline images out of the response body.
-  const item = await receive(key, mailbox, '/' + id + '?html_format=cid')
+  const item = await receive(key, mailbox, '/' + id + '?html_format=cid', db)
   const row = summary(item, mailbox)
   if (!row || row.id !== id) throw missing()
   const text = (

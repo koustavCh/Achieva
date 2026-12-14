@@ -1,13 +1,19 @@
+import { editorTime, localDay } from './planner-time.ts'
 import { searchKey } from './student-identity.ts'
-import { isAssigned, localInput, type Course, type Student, type Task } from './types.ts'
+import { isAssigned, type Course, type Student, type Task } from './types.ts'
 
 const deadlineFormat = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
   month: 'short',
   day: 'numeric',
   year: 'numeric',
   hour: 'numeric',
   minute: '2-digit',
 })
+
+// Read once per render for memoized lists. A device zone change can affect
+// future deadlines even when both zones have the same offset today.
+export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ')
 
 // Workspace updates replace the task array. Group once per snapshot so that
 // rendering every option in a large picker doesn't rescan the whole course.
@@ -34,7 +40,11 @@ export function taskQualifier(task: Task, tasks: readonly Task[], prefix = ' · 
 }
 
 export function taskDeadline(task: Task) {
-  return deadlineFormat.format(new Date(task.due))
+  // A formatter with an implicit time zone keeps the zone it was created in.
+  // Reuse one UTC formatter for the local clock digits, using the current
+  // device's offset at this deadline (including daylight saving transitions).
+  const at = new Date(task.due)
+  return deadlineFormat.format(+at - at.getTimezoneOffset() * 60_000)
 }
 
 export function taskDescription(task: Task, tasks: readonly Task[] = []) {
@@ -110,13 +120,17 @@ export function taskMatches(
   return searchKey(haystack).includes(needle) || matchesTaskReference(task, tasks, needle)
 }
 
-// Date silently moves a nonexistent wall time into the following hour. Reject
-// any changed minute. Keep the original instant, including seconds and offset,
-// when a user edits a task without touching its displayed local deadline.
-export function localDeadline(input: string, original?: string) {
-  const parsed = new Date(input)
-  if (!Number.isFinite(parsed.getTime()) || localInput(parsed) !== input) return null
-  if (original && localInput(new Date(original)) === input) return original
+// Follow the most recent occurrence choice while editing minutes. Recover
+// saved seconds and the original timestamp when returning to that exact minute.
+export function localDeadline(input: string, original?: string, prior = original) {
+  // If the last edit was on a different date it carries no occurrence choice.
+  const saved = [prior, original].find(
+    (iso) => iso && Number.isFinite(Date.parse(iso)) && localDay(new Date(iso)) === input.slice(0, 10),
+  )
+  const parsed = editorTime(input, saved)
+  if (!Number.isFinite(+parsed)) return null
+  if (original && Math.floor(Date.parse(original) / 60000) === Math.floor(+parsed / 60000))
+    return original
   return parsed.toISOString()
 }
 

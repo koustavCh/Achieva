@@ -19,16 +19,15 @@ import {
   type InboxSummary,
 } from './inbox-types'
 import { checkSubmission, hasUnconfirmed, withReceipt, type Thread } from './inbox-thread'
+import type { InboxDraft as Draft } from './types'
 import './inbox.css'
 
-type Draft = {
-  text: string
-  attempt?: Pick<InboxReply, 'requestId' | 'body' | 'to'>
-}
 const subjectOf = (message: Pick<InboxSummary, 'subject'>) =>
   message.subject.trim() || '(No subject)'
 const duplicateWarning =
   'Retry unavailable. Another matching reply is on record. Check the provider log before following up.'
+const changedWarning =
+  'Retry unavailable. The original reply details changed or could not be verified. Check the provider log before following up.'
 const comparableBody = (text: string) => text.trim().replace(/\r\n?/g, '\n')
 const messagePath = (id: string) => '/api/inbox/' + encodeURIComponent(id)
 const errorText = (error: unknown) =>
@@ -57,15 +56,16 @@ export function Inbox() {
 }
 
 function Mailbox() {
-  const { inboxRequest } = useWorkspace()
+  const { inboxRequest, inboxDrafts } = useWorkspace()
   const [page, setPage] = useState<InboxPage>()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [load, setLoad] = useState<{ after?: string } | null>({})
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
-  // Never put correspondence in browser storage or the shared academic data.
-  const [drafts, setDrafts] = useState(new Map<string, Draft>())
+  // Reattach drafts only after a fresh mailbox check. A conflict must discard
+  // the review dialog, but keep the original request ID for uncertain replies.
+  const [drafts, setDrafts] = useState(() => new Map<string, Draft>())
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
 
@@ -91,7 +91,13 @@ function Mailbox() {
             }
           })
         } else {
-          if (page && page.mailbox !== result.mailbox) setDrafts(new Map())
+          if (inboxDrafts) {
+            if (inboxDrafts.mailbox !== result.mailbox) {
+              inboxDrafts.mailbox = result.mailbox
+              inboxDrafts.drafts = new Map()
+            }
+            setDrafts(inboxDrafts.drafts)
+          } else if (page && page.mailbox !== result.mailbox) setDrafts(new Map())
           setPage(result)
           setSelected((id) => (result.messages.some((item) => item.id === id) ? id : ''))
           setRefresh((value) => value + 1)
@@ -105,7 +111,7 @@ function Mailbox() {
         if (!signal.aborted) setLoad(null)
       })
     return () => controller.abort()
-  }, [load, inboxRequest])
+  }, [load, inboxRequest, inboxDrafts])
 
   function updateSummary(id: string, thread?: Thread) {
     setPage(
@@ -127,12 +133,12 @@ function Mailbox() {
   }
 
   function editDraft(draft?: Draft) {
-    setDrafts((previous) => {
-      const next = new Map(previous)
-      if (draft) next.set(selected, draft)
-      else next.delete(selected)
-      return next
-    })
+    if (!selected || !page || (inboxDrafts && inboxDrafts.mailbox !== page.mailbox)) return
+    const next = new Map(inboxDrafts?.drafts ?? drafts)
+    if (draft) next.set(selected, draft)
+    else next.delete(selected)
+    if (inboxDrafts) inboxDrafts.drafts = next
+    setDrafts(next)
   }
 
   const messages = page?.messages ?? []
@@ -447,6 +453,8 @@ function Reader({
                   </div>
                   {item.retryBlocked ? (
                     <p>{duplicateWarning}</p>
+                  ) : item.payloadChanged ? (
+                    <p>{changedWarning}</p>
                   ) : Date.now() >= Date.parse(item.retryUntil) || item.to !== message.replyTo ? (
                     <p>Retry unavailable. Check the provider log before following up.</p>
                   ) : (
@@ -544,9 +552,9 @@ function Composer({
   useEffect(() => () => pending.current?.abort(), [])
   const body = draft?.text.trim() ?? ''
   const original = message.pending.find((item) => item.to === to && item.body === body)
-  const blocked = message.pending.some(
+  const blocked = message.pending.find(
     (item) =>
-      item.retryBlocked &&
+      (item.retryBlocked || item.payloadChanged) &&
       item.to.toLowerCase() === to.toLowerCase() &&
       comparableBody(item.body) === comparableBody(body),
   )
@@ -577,7 +585,7 @@ function Composer({
     if (!draft || !body || busy) return
     // Reuse the reviewed request for retries, even if a response was lost.
     if (blocked) {
-      setError(duplicateWarning)
+      setError(blocked.retryBlocked ? duplicateWarning : changedWarning)
       return
     }
     if (original && Date.now() >= Date.parse(original.retryUntil)) {
@@ -630,7 +638,9 @@ function Composer({
       if (
         accepted ||
         thread.replyTo !== to ||
-        thread.pending.some((r) => r.retryBlocked && r.requestId === attempt.requestId)
+        thread.pending.some(
+          (r) => (r.retryBlocked || r.payloadChanged) && r.requestId === attempt.requestId,
+        )
       )
         setReview(false)
       if (!accepted) setError(errorText(reason))

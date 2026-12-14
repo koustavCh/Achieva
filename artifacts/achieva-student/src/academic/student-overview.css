@@ -113,6 +113,51 @@
   color: #586780;
   margin: 11px 0 0;
 }
+.gradeChart .recharts-surface:focus-visible,
+.trendValues summary:focus-visible,
+.trendWeeks:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+.trendValues {
+  font-size: 0.875rem;
+  margin-top: 6px;
+}
+.trendValues summary {
+  width: fit-content;
+  color: var(--blue);
+  font-weight: 590;
+  cursor: pointer;
+  padding-block: 8px;
+}
+.trendWeeks {
+  max-height: min(16rem, 50dvh);
+  overflow-y: auto;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.trendWeeks dl,
+.trendWeeks dd {
+  margin: 0;
+}
+.trendWeeks dl > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 4px 16px;
+  padding: 10px 8px;
+  border-top: 1px solid var(--line);
+}
+.trendWeeks dt {
+  grid-column: 1 / -1;
+  font-weight: 620;
+}
+.trendWeeks dd {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: #47546c;
+}
 .studentOverview .trendPanel .acTitle {
   flex-wrap: wrap;
 }

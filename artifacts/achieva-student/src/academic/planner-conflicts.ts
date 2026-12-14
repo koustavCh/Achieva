@@ -52,7 +52,8 @@ export function scheduleIssues(
       for (const m of meetingCache.get(key)!)
         if (start < m.finish && m.start < end)
           issues.push({ at: m.start, kind: 'Class', detail: m.title })
-      day.setDate(day.getDate() + 1)
+      // Start the next day at midnight even if today's first hour was skipped.
+      day.setHours(24, 0, 0, 0)
     }
     for (const t of assigned) {
       const due = Date.parse(t.due)

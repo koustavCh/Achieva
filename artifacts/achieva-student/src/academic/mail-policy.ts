@@ -45,6 +45,17 @@ export function retryExpired(mail: Mail, now: number) {
   )
 }
 
+// A grade edit can change the model's historical start without interrupting
+// an open preview. Only a subsequent High run advances its Created date.
+export function previewRestarted(mail: Mail, start: number | undefined) {
+  return (
+    mail.status === 'preview' &&
+    !mail.firstAttemptAt &&
+    start !== undefined &&
+    start > (mail.previewHighSince ?? Date.parse(mail.createdAt))
+  )
+}
+
 // calculateRisks already limits its output to assigned work in active courses.
 // Keep overdue high-risk pairs available for review. Delivery independently
 // requires a strictly future deadline, even after a successful database claim.

@@ -1,4 +1,5 @@
 import { linkedReminder, reminderReadAt, savePlan } from './plan-actions.ts'
+import { retainLocalOccurrence } from './planner-time.ts'
 import { id, type Data, type Plan } from './types.ts'
 
 export type RepeatInterval = 'none' | 'daily' | 'weekly'
@@ -19,7 +20,7 @@ function shift(start: Date, delta: number) {
   if (wallTime(result) !== local) {
     throw new Error('A session falls in a skipped hour when clocks change. Choose another time.')
   }
-  return result
+  return retainLocalOccurrence(result, start)
 }
 
 export function repeatStarts(start: Date, interval: RepeatInterval, count: number): Date[] {

@@ -24,27 +24,26 @@ export function repeatedTimes(at: Date) {
   return []
 }
 
+// Keep each session's own occurrence of a repeated hour when shifting its
+// minutes. An offset from another day must never determine the choice.
+export function retainLocalOccurrence(at: Date, previous: Date) {
+  const offset = previous.getTimezoneOffset()
+  if (
+    !Number.isFinite(offset) ||
+    at.getTimezoneOffset() === offset ||
+    localDay(at) !== localDay(previous)
+  )
+    return at
+  return repeatedTimes(at).find((t) => t.getTimezoneOffset() === offset) ?? at
+}
+
 // The native datetime picker omits the UTC offset and seconds. Preserve the
 // original instant on unrelated edits, including the repeated hour in autumn.
 export function editorTime(input: string, saved?: string) {
   if (saved && localInput(new Date(saved)) === input) return new Date(saved)
   const at = new Date(input)
   if (!Number.isFinite(+at) || localInput(at) !== input) return new Date(NaN)
-  // Keep the chosen side of an autumn clock change as the minutes change.
-  // Never carry an offset across dates or accept a skipped local time.
-  if (saved) {
-    const previous = new Date(saved)
-    if (
-      Number.isFinite(+previous) &&
-      localDay(at) === localDay(previous) &&
-      at.getTimezoneOffset() !== previous.getTimezoneOffset()
-    ) {
-      return (
-        repeatedTimes(at).find((t) => t.getTimezoneOffset() === previous.getTimezoneOffset()) ?? at
-      )
-    }
-  }
-  return at
+  return saved ? retainLocalOccurrence(at, new Date(saved)) : at
 }
 
 export function deadlineWarning(start: number, minutes: number, due: number) {

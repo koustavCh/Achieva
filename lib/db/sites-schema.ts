@@ -55,6 +55,7 @@ export const inboxReplies = sqliteTable(
     createdAt: integer('created_at').notNull(),
     sentAt: integer('sent_at'),
     receipt: text('receipt'),
+    payloadDigest: text('payload_digest'),
   },
   (t) => [
     primaryKey({ columns: [t.owner, t.mailbox, t.request] }),
@@ -73,3 +74,9 @@ export const inboxConnections = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.owner, t.mailbox] })],
 )
+
+// All tabs and outgoing channels share one Resend team limit.
+export const mailBackoff = sqliteTable('mail_backoff', {
+  channel: text('channel').primaryKey(),
+  retryAfter: integer('retry_after').notNull(),
+})
