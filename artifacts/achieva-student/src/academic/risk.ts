@@ -35,13 +35,16 @@ export const modelVersion = 'v7'
 const THREE_DAYS = 72 * 60 * 60 * 1000
 const priorWeight = 1
 const priorMean = 80
-const EMPTY = { n: 0, sum: 0, error: 0, lastSum: 0, lastError: 0, lastN: 0, lastTime: 0 }
+const EMPTY = { n: 0, sum: 0, error: 0, earlierSum: 0, lastSum: 0, lastError: 0, lastN: 0, lastTime: 0 }
 type History = typeof EMPTY
 const clip = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
 
 // Keep both the full course sum and the latest deadline group compensated.
 function record(h: History, when: number, pct: number) {
   if (when !== h.lastTime) {
+    // Save the explanatory subtotal before adding the new group. Subtracting
+    // a large group later can move an exact 70% across the display boundary.
+    h.earlierSum = h.sum
     h.lastTime = when
     h.lastN = 0
     h.lastSum = h.lastError = 0
@@ -108,7 +111,7 @@ function estimate(studentId: string, task: Task, h: History, nearby: number): Ri
       ? 'The latest deadline group averaged ' +
         averageText(lastSum / lastN) +
         '. The earlier average was ' +
-        averageText((sum - lastSum) / older) +
+        averageText(h.earlierSum / older) +
         '.'
       : 'Trend starts after two different graded deadlines.',
     (nearby || 'No') +

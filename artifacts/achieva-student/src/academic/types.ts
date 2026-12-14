@@ -265,9 +265,9 @@ export function reportedMean(value: number | null) {
   if (value === null) return null
   const rounded = roundGrade(value)
   if (rounded !== 70 || value === 70) return rounded
-  // Suppress floating-point noise such as 70.00999999999999 in numeric exports.
-  const clean = Number(value.toPrecision(15))
-  return clean === 70 ? value : clean
+  // Remove floating-point noise even when the clean result is exactly 70.
+  // Individual scores still use gradePercent's exact decimal comparison.
+  return Number(value.toPrecision(15))
 }
 
 export function meanLabel(value: number | null) {

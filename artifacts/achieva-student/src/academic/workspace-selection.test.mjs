@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readWorkspaceChoices, saveWorkspaceChoices } from './workspace-selection.ts'
+import { readWorkspaceChoices, resumeProfile, saveWorkspaceChoices } from './workspace-selection.ts'
 import { optInEntries } from './workspace-navigation.ts'
 import { profileKey, storedProfile } from './profile-client.ts'
 import { gradeScope } from './grade-filters.ts'
@@ -193,4 +193,45 @@ test('when both writes fail a reload requires sign-in and the caller gets a warn
   assert.equal(storedProfile(), '')
   assert.equal(session.getItem('ach-view'), 'instructor')
   assert.deepEqual(history.state, { visit: 'keep' })
+})
+
+test('without the history backup a full tab cannot reopen the previous learner', (t) => {
+  const session = tab(t)
+  saveWorkspaceChoices(profile, { preview: true, activeId: 'st-01', filters: {} }, true)
+  assert.equal(resumeProfile(), 'mock-grant')
+  session.full = true
+  assert.equal(saveWorkspaceChoices(profile, preview, true), true)
+  const savedEntry = history.state
+  assert.equal(resumeProfile(), 'mock-grant')
+  assert.deepEqual(restore(), preview)
+  history.state = null
+  assert.equal(resumeProfile(), '')
+  assert.equal(restore().activeId, '')
+  history.state = savedEntry
+  assert.deepEqual(restore(), preview)
+  session.full = false
+  saveWorkspaceChoices(profile, preview, true)
+  history.state = null
+  assert.equal(resumeProfile(), 'mock-grant')
+  assert.deepEqual(restore(), preview)
+})
+
+test('losing a Gradebook history entry after a failed write cannot widen the course filter', (t) => {
+  const session = tab(t)
+  saveWorkspaceChoices(profile, selecting(unrestricted), true)
+  session.setItem = () => { throw new DOMException('Full', 'QuotaExceededError') }
+  assert.equal(saveWorkspaceChoices(profile, selecting(one), true), true)
+  assert.deepEqual(restore(), selecting(one))
+  assert.equal(resumeProfile(), 'mock-grant')
+  history.state = { gradebook: { student: 'st-01' } }
+  assert.equal(resumeProfile(), '')
+})
+
+test('an active memory-only preview can still select a student without a saved course filter', (t) => {
+  const session = tab(t)
+  session.removeItem(profileKey)
+  session.setItem('ach-view', 'student')
+  session.setItem('ach-student', current)
+  assert.equal(resumeProfile(), '')
+  assert.deepEqual(restore(), { preview: true, activeId: current, filters: {} })
 })

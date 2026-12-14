@@ -76,6 +76,39 @@ test('a pasted course label searches the stored section, with or without a visib
   }
 })
 
+test('qualified searches distinguish department and catalog number even inside longer codes', () => {
+  const courses = displayCourses(
+    ['CS 301', 'CS 1301', 'CS 3010', 'CSE 301', 'MCS 301'].map((code) => ({
+      ...first, id: code, code, semester: 'Fall', year: 2026,
+    })),
+  )
+  const tasks = courses.map((c) => task(c.id, c.id, 'Section 2 reading'))
+  for (const course of courses) {
+    for (const q of [course.code, course.code.replaceAll(' · ', ' '), course.id + ' Fall 2026']) {
+      assert.deepEqual(courses.filter((other) => courseMatches(other, q)), [course])
+      checkTasks(courses, tasks, q, [course.id])
+      checkTasks(courses, tasks, 'Section 2 reading · ' + q, [course.id])
+    }
+  }
+})
+
+test('spaced section suffixes cannot be supplied by a room, title or course name', () => {
+  const courses = displayCourses(
+    ['01', '01 A', '01 B', '01 2', 'A', 'A 1'].map((section) => ({
+      ...first, id: section, section, name: 'Algorithms', semester: 'Fall', year: 2026,
+    })),
+  )
+  const tasks = courses.map((c) => task(c.id, c.id, 'Assignment B 2'))
+  for (const c of courses) {
+    for (const q of [c.code, c.code.replaceAll(' · ', ' '), 'CS301 sec ' + c.section]) {
+      assert.deepEqual(courses.filter((other) => courseMatches(other, q)), [c])
+      checkTasks(courses, tasks, q, [c.id])
+    }
+  }
+  checkTasks(courses, tasks, 'CS 301 · Section 01 · Fall 2026 · Assignment B 2', ['01'])
+  checkTasks(courses, tasks, 'CS 301 · Section 01 · Fall 2027', [])
+})
+
 test('mixed section labels and semesters remain distinct from words in a sibling task', () => {
   const fall = { ...first, section: 'Honors 01', semester: 'Fall', year: 2026 }
   const spring = { ...fall, id: 'spring', semester: 'Spring', year: 2027 }

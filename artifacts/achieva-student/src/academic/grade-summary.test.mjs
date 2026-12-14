@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { averageGrade, meanLabel } from './types.ts'
+import { averageGrade, meanLabel, rawScore, reportedMean } from './types.ts'
 import { courseSummary } from './course-list.ts'
 import { courseReport, csvText, reportHeader, reportRows, weightedMean } from './course-report.ts'
 import { recentResults } from './course-results.ts'
@@ -87,6 +87,39 @@ test('fractional weights do not move an exact 70% mean across the target', () =>
       { mean: 70, weight: 100 - weight },
     ])
     assert.equal(result, 70)
+  }
+})
+
+test('an exact decimal average stays at 70% for both profiles, charts and exports', () => {
+  const scores = [77.76, 81.09, 67.98, 53.17]
+  const data = records([])
+  data.tasks = scores.map((_, i) => ({ ...data.tasks[0], id: 'q' + i }))
+  data.grades = scores.map((points, i) => ({ studentId: student.id, taskId: 'q' + i, points }))
+  for (const viewer of [undefined, student]) {
+    const summary = courseSummary(data, course, unrestricted, viewer)
+    assert.equal(summary.avg, '70.0%')
+    const report = courseReport(summary, [])
+    const rows = reportRows(summary, report, 'Full roster', true)
+    assert.equal(rows[0][reportHeader.indexOf('Mean (%)')], 70)
+    const marks = summary.grades.map((g, i) => ({ task: data.tasks[i], pct: g.pct }))
+    assert.equal(gradeTrends(marks, 4, now).at(-1).Quizzes, 70)
+  }
+  assert.equal(averageGrade(scores.map((points) => rawScore({ points }, { maxPoints: 100 }))), '70.0%')
+  assert(reportedMean(69.999999999) < 70)
+  assert(reportedMean(70.000000001) > 70)
+})
+
+test('the earlier average in Risk signals is stable after a fractional or tied deadline group', () => {
+  for (const size of [1, 127]) {
+    const data = records([70, 58.3])
+    for (let i = 1; i < size; i++) {
+      const id = 'lab-' + i
+      data.tasks.push({ ...data.tasks[1], id })
+      data.grades.push({ ...data.grades[1], taskId: id })
+    }
+    const risk = calculateRisks(data, now).find((r) => r.taskId === 'Exam')
+    assert.equal(risk.reasons[1], 'The latest deadline group averaged 58.3%. The earlier average was 70%.')
+    assert(Math.abs(risk.factors.gap - 11.7) < 1e-10)
   }
 })
 

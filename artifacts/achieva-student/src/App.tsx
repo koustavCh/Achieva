@@ -7,7 +7,7 @@ import {
   postHeaders,
   signOut,
 } from './academic/profile-client'
-import { readWorkspaceChoices, saveWorkspaceChoices } from './academic/workspace-selection'
+import { readWorkspaceChoices, resumeProfile, saveWorkspaceChoices } from './academic/workspace-selection'
 import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
 import { announceWorkspaceSave, watchWorkspaceUpdates } from './academic/workspace-sync'
@@ -546,8 +546,12 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
   )
 }
 export default function App() {
-  const [token, setToken] = useState(storedProfile)
-  const [notice, setNotice] = useState('')
+  const [token, setToken] = useState(resumeProfile)
+  const [notice, setNotice] = useState(() =>
+    !token && storedProfile()
+      ? 'Your last selection could not be restored. Sign in again and check the student and courses.'
+      : '',
+  )
   const leave = useCallback((reason = '') => {
     clearProfile()
     history.replaceState({}, '', '/login')

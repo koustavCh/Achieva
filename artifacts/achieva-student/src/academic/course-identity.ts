@@ -15,7 +15,8 @@ export function sectionKey(c: Course) {
 const plain = (value: string) => searchKey(value.replace(/·/g, ' '))
 const termPattern = /\b(?:winter|spring|summer|fall) \d{4}\b/
 export function hasCourseQualifier(value: string) {
-  return /(?:^| )(?:section|sec) /.test(value) || termPattern.test(value)
+  const query = plain(value)
+  return /(?:^| )(?:section|sec) /.test(query) || termPattern.test(query)
 }
 export function matchesCourseQuery(c: Course, input: string, extra: string, title = '') {
   let query = plain(input)
@@ -37,12 +38,22 @@ export function matchesCourseQuery(c: Course, input: string, extra: string, titl
     const rest = query.slice(text.length + 1)
     if (startsWithCode(rest)) query = rest
   }
-  // While typing a bare code, partial matches are useful. Once the user
-  // appends an explicit section, CS 301 must no longer match CS 3010.
-  const qualified = query.match(/^(.+?) (?:sec|section) /)
+  // Keep explicit field boundaries from copied labels. In particular, the
+  // "A" in Section 01 A must not come from Algorithms in Section 01.
+  const parts = searchKey(input).split(/\s*·\s*/)
+  if (text && parts[0] === text && startsWithCode(plain(parts.slice(1).join(' ')))) parts.shift()
+  const copied = parts[1]?.match(/^(?:sec|section) (.+)$/)
+  if (copied && key(parts[0]!) === compact) {
+    const section = copied[1]!.replace(/ (?:winter|spring|summer|fall) \d{4}$/, '')
+    if (sectionNumber(section) !== sectionNumber(c.section)) return false
+  }
+  // Bare searches support partial words. A code with an explicit section or
+  // term must match as a unit, including its department and all its digits.
+  const qualified = query.match(/^(.+?) (?:sec(?:tion)? |(?:winter|spring|summer|fall) \d{4}\b)/)
   if (qualified) {
-    const prefix = qualified[1]!.replace(/ /g, '')
-    if (prefix !== compact && compact.startsWith(prefix)) return false
+    const prefix = key(qualified[1]!)
+    const codeLike = /^[\p{L}.-]+ ?\d+[\p{L}\d.-]*$/u.test(qualified[1]!)
+    if (prefix !== compact && (codeLike || compact.startsWith(prefix) || copied)) return false
   }
   for (const prefix of codes) {
     if (query === prefix) return true
@@ -75,13 +86,22 @@ export function matchesCourseQuery(c: Course, input: string, extra: string, titl
     if ((word === 'section' || word === 'sec') && i + 1 < words.length) {
       // Consume the complete section, including internal spaces. Never use
       // arbitrary date, point or course-code digits for a section match.
-      const count = section.split(' ').length
-      const candidate = words.slice(i + 1, i + count + 1).join(' ')
       if (!section) return false
-      if (sectionNumber(candidate) === sectionNumber(section)) i += count
-      else if (sectionNumber(words[i + 1]!) === sectionNumber(section)) i++
-      else return false
-      if (/^\d+$/.test(words[i + 1] ?? '') && /[a-z]$/i.test(section)) return false
+      let candidate = words[++i]!
+      while (
+        i + 1 < words.length &&
+        candidate.length < key(section).length &&
+        sectionNumber(candidate) !== sectionNumber(section)
+      )
+        candidate += words[++i]!
+      if (sectionNumber(candidate) !== sectionNumber(section)) return false
+      const rest = words.slice(i + 1).join(' ')
+      // A semester ends a plain-text section, just as a dot does in a copied
+      // label. Extra short suffixes are section identifiers, not word fragments.
+      if (rest && !copied && !rest.startsWith('section ') && !rest.startsWith('sec ')) {
+        if (/^(?:\d+|\p{L})(?: |$)/u.test(rest)) return false
+        if (termPattern.test(rest) && rest.match(termPattern)?.index !== 0) return false
+      }
     } else if (!fields.includes(word)) return false
   }
   return true

@@ -1,9 +1,23 @@
 import { normalizeScope, type CourseScope } from './course-scope.ts'
-import { profileKey } from './profile-client.ts'
+import { profileKey, storedProfile } from './profile-client.ts'
 import { optInReturnScope } from './workspace-navigation.ts'
 import type { Profile, State } from './types.ts'
 
 type Choices = { preview: boolean; activeId: string; filters: Record<string, CourseScope> }
+const filterKey = 'ach-course-filters'
+
+// The filter value is written last, even when no courses are selected. Without
+// it, only the history entry containing the replacement can resume this tab.
+// A newly opened address can inherit session storage without its history.
+export function resumeProfile() {
+  const token = storedProfile()
+  if (!token || history.state?.workspaceSelection) return token
+  try {
+    return sessionStorage.getItem(filterKey) ? token : ''
+  } catch {
+    return ''
+  }
+}
 
 // Only keep opaque IDs and Any/All. Never put the profile grant, student names,
 // searches or academic records into a selection checkpoint.
@@ -36,9 +50,14 @@ export function readWorkspaceChoices(state: State): Choices {
     scopes = fallback.filters
   } else {
     try {
-      preview = sessionStorage.getItem('ach-view') === 'student'
-      activeId = sessionStorage.getItem('ach-student') || ''
-      scopes = JSON.parse(sessionStorage.getItem('ach-course-filters') || '{}')
+      const saved = sessionStorage.getItem(filterKey)
+      // An in-memory session can have preview preferences without a saved
+      // grant or filter. A persisted session must have a complete selection.
+      if (saved || (saved == null && !storedProfile())) {
+        preview = sessionStorage.getItem('ach-view') === 'student'
+        activeId = sessionStorage.getItem('ach-student') || ''
+        scopes = JSON.parse(saved || '{}')
+      }
     } catch {
       // Storage can be unavailable even though this tab is still signed in.
     }
@@ -62,7 +81,7 @@ export function saveWorkspaceChoices(profile: Profile, choices: Choices, canRelo
       sessionStorage.setItem('ach-view', choices.preview ? 'student' : 'instructor')
       if (choices.activeId) sessionStorage.setItem('ach-student', choices.activeId)
     }
-    sessionStorage.setItem('ach-course-filters', JSON.stringify(choices.filters))
+    sessionStorage.setItem(filterKey, JSON.stringify(choices.filters))
     saved = true
   } catch {
     // A full store can still return an older choice on the next read.
@@ -73,10 +92,19 @@ export function saveWorkspaceChoices(profile: Profile, choices: Choices, canRelo
     if (saved) delete next.workspaceSelection
     else next.workspaceSelection = { role: profile.role, expiresAt: profile.expiresAt, ...choices }
     history.replaceState(next, '')
+    // Invalidate partial saves independently of the history copy. Shrinking
+    // a value can succeed under quota, even when storing a new key cannot.
+    if (!saved && sessionStorage.getItem(filterKey)) {
+      try {
+        sessionStorage.setItem(filterKey, '')
+      } catch {
+        sessionStorage.removeItem(filterKey)
+      }
+    }
     return true
   } catch {
-    // If neither browser store accepted the selection, a reload must not
-    // silently authorize edits with stale choices. Keep this session in memory.
+    // If the backup failed or old choices could not be invalidated, keep
+    // this session in memory and ask for a new sign-in on reload.
     try {
       sessionStorage.removeItem(profileKey)
     } catch {
