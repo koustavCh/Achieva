@@ -30,6 +30,7 @@ function WeightsEditor({ course, close }: { course: Course; close: () => void })
           else target.weights = weights
         },
         reset ? 'Weights removed' : 'Analysis weights saved',
+        reset ? undefined : { kind: 'record' },
       )
     )
       close()

@@ -1,7 +1,7 @@
 import { localDay, plannerDate, plannerPath, studyWeek } from './planner-time.ts'
 import type { Plan, Workspace } from './types.ts'
 
-// An empty write would still advance the workspace version and invalidate
+// An empty write would still advance the workspace version and interrupt
 // an instructor's pending grade. Closing an unchanged goal is purely local.
 export async function saveWeeklyGoal(
   save: Workspace['save'],
@@ -12,7 +12,7 @@ export async function saveWeeklyGoal(
   if (Number(goal) === target) return true
   return save((data) => {
     data.preferences[key] = goal
-  }, 'Study goal saved')
+  }, 'Study goal saved', { kind: 'goal', key })
 }
 
 // Paging back to this week resumes the rolling view. A date supplied by a

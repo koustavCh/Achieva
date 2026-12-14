@@ -1,39 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { loadComponents } from './test-components.mjs'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
 import { sessionWhen } from './planner-time.ts'
 import { taskDescription } from './task-details.ts'
 
-// Render the actual components without a browser or a development server.
-const loader = registerHooks({
-  resolve(name, context, next) {
-    if (
-      context.parentURL?.endsWith('.tsx') &&
-      name.startsWith('.') &&
-      !/\.(ts|tsx|css)$/.test(name)
-    ) {
-      name += existsSync(new URL(name + '.tsx', context.parentURL)) ? '.tsx' : '.ts'
-    }
-    return next(name, context)
-  },
-  load(url, context, next) {
-    if (url.endsWith('.css')) return { shortCircuit: true, format: 'module', source: '' }
-    if (!url.endsWith('.tsx')) return next(url, context)
-    const tsx = readFileSync(new URL(url), 'utf8')
-    const { outputText } = ts.transpileModule(tsx, {
-      compilerOptions: {
-        module: ts.ModuleKind.ESNext,
-        jsx: ts.JsxEmit.ReactJSX,
-        target: ts.ScriptTarget.ES2022,
-      },
-    })
-    return { shortCircuit: true, format: 'module', source: outputText }
-  },
-})
+const loader = loadComponents()
 const { Context } = await import('./workspace.tsx')
 const { Planner, Alerts } = await import('./Planner.tsx')
 const { Overview } = await import('./Overview.tsx')

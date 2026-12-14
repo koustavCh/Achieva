@@ -9,13 +9,15 @@ import {
 } from './academic/profile-client'
 import { readWorkspaceChoices, resumeProfile, saveWorkspaceChoices } from './academic/workspace-selection'
 import { activeWorkspace } from './academic/course-records'
+import { canKeepDraft, type Draft } from './academic/draft-recovery'
 import { workspaceUpdate } from './academic/workspace-update'
-import { announceWorkspaceSave, watchWorkspaceUpdates } from './academic/workspace-sync'
+import { announceWorkspaceSave, currentNotice, watchWorkspaceUpdates, type Notice } from './academic/workspace-sync'
 import {
   workspaceRoute,
   newWorkspaceEntry,
   optInEntries,
   optInReturnScope,
+  searchPage,
   searchTask,
   searchResults,
   type SearchTarget,
@@ -45,7 +47,7 @@ import {
   LogOut,
 } from 'lucide-react'
 import { Context, Modal, useWorkspace } from './academic/workspace'
-import { studentLabel } from './academic/student-identity'
+import { initial, studentLabel } from './academic/student-identity'
 import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
 import {
   includesCourse,
@@ -100,7 +102,7 @@ function titleFor(value: string) {
     .trim()
     .split(/\s+/)
     .slice(0, 2)
-    .map((s) => s[0])
+    .map(initial)
     .join('')
     .toUpperCase()
 }
@@ -212,7 +214,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
     const courses = data.courses.filter((c) => !personal || student?.courseIds.includes(c.id))
     const byId = new Map(courses.map((c) => [c.id, c]))
     return [
-      ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
+      ...nav[view].map(([url, label, Icon]) => ({ ...searchPage(url, label), Icon })),
       ...courses.map((c) => ({
         url: '/courses?course=' + encodeURIComponent(c.id),
         course: c,
@@ -358,7 +360,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             <select
               aria-label="View as student"
               value={student?.id || ''}
-              disabled={!options.length}
+              disabled={w.busy || !options.length}
               onChange={(e) => switchView('student', e.target.value)}
             >
               {!student && (
@@ -372,7 +374,10 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
                 </option>
               ))}
             </select>
-            <button onClick={() => switchView('instructor')}>Exit student view</button>
+            <button disabled={w.busy} onClick={() => switchView('instructor')}>
+              Exit student view
+            </button>
+            {w.busy && <span role="status">Saving changes…</span>}
             <p>Edits save to this student’s records. Preview edits never send email.</p>
           </div>
         )}
@@ -603,7 +608,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const view: View = state?.profile.role === 'student' || preview ? 'student' : 'instructor'
   const [activeId, setActive] = useState('')
   const [filters, setFilters] = useState<Record<string, CourseScope>>({})
-  const [toast, setToast] = useState(''),
+  const [notice, setToast] = useState<Notice>(''),
     [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
@@ -676,6 +681,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   // Once selected, a missing ID must never resolve to an unrelated student's records.
   const signedInStudent = state?.profile.role === 'student' ? state.profile.studentId : activeId
   const student = state?.data.students.find((s) => s.id === signedInStudent)
+  const noticeStudent = view === 'student' ? student?.id : undefined
+  const toast = currentNotice(notice, version, noticeStudent)
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
   const available = useMemo(
     () =>
@@ -712,7 +719,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   function setCourseId(id: string) {
     setScope(id === 'all' ? unrestricted : { ids: [id], match: 'any' })
   }
-  async function load() {
+  async function load(keepingDraft = false) {
     try {
       const res = await fetch('/api/state', { cache: 'no-store', headers: profileHeaders(token) })
       if (res.status === 401 || res.status === 403) {
@@ -737,6 +744,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       setError('')
       return loaded
     } catch (e) {
+      if (keepingDraft)
+        throw Error('Could not refresh the workspace. Your draft is still open. Try saving again.')
       setError(e instanceof Error ? e.message : 'Could not open the workspace.')
       return undefined
     }
@@ -790,10 +799,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     }
   }, [])
   useEffect(() => {
-    if (!toast) return
+    if (!notice) return
     const timer = setTimeout(() => setToast(''), 4200)
     return () => clearTimeout(timer)
-  }, [toast])
+  }, [notice])
   function navigate(p: string, mode?: Parameters<Workspace['navigate']>[1]) {
     if (newWorkspaceEntry(p, current())) {
       if (p === route) setVisit((v) => v + 1)
@@ -818,6 +827,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   }
   function switchView(role: View, sid?: string) {
     if (state?.profile.role !== 'instructor' || lock.current) return
+    setToast('')
     if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
       setConflict('')
@@ -829,6 +839,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   async function persist(
     update: ((draft: Data) => void) | null,
     message?: string,
+    draft?: Draft,
     retry?: string,
     selection?: import('./academic/types').MailTarget[],
   ) {
@@ -860,9 +871,20 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       if (res.status === 409) {
         // Discard stale confirmation closures and selections. Never replay a destructive action.
         setToast('')
-        const latest = await load()
+        const latest = await load(!!draft)
         if (!latest) {
           setState(undefined)
+          return false
+        }
+        if (draft && canKeepDraft(draft, state, latest)) {
+          // Keep local inputs mounted. A second, explicit submit must validate
+          // them against the refreshed workspace and use its new version.
+          setConflict('')
+          const warning =
+            'The workspace changed in another window. Your draft is still open. Review it and save again.'
+          const alert = Array.from(document.querySelectorAll('.dialogError')).at(-1)
+          if (alert) alert.textContent = warning
+          else setToast(warning)
           return false
         }
         setRevision((v) => v + 1)
@@ -903,7 +925,9 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             ' accepted by the provider.' +
             (accepted < selection.length ? ' Check delivery statuses.' : ''),
         )
-      } else setToast(message || 'Changes saved')
+      } else {
+        setToast({ text: message || 'Changes saved', version: response.version, studentId: noticeStudent })
+      }
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Could not save. Please try again.'
@@ -1026,10 +1050,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     risks,
     busy,
     save: persist,
-    sendMail: (targets) => persist(null, undefined, undefined, targets),
+    sendMail: (targets) => persist(null, undefined, undefined, undefined, targets),
     testDelivery,
     inboxRequest,
-    retryMail: (id) => persist(null, 'Email status updated', id),
+    retryMail: (id) => persist(null, 'Email status updated', undefined, id),
     notify: setToast,
     switchView,
     navigate,

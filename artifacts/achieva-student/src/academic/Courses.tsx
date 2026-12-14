@@ -3,6 +3,7 @@ import { Performance, CompareCourses } from './CourseReports'
 import { taskDeadline, taskDescription, taskQualifier } from './task-details'
 import { recentResults } from './course-results'
 import { SectionRoster } from './SectionRoster'
+import { circleAction, circleCourseLabel, circleSearch, studyPeersFor } from './study-circles'
 import { termLabel, termOrder } from './course-identity'
 import { CourseEditor, CourseActions } from './CourseEditor'
 import { useEffect, useState } from 'react'
@@ -27,7 +28,7 @@ import {
 } from 'lucide-react'
 import { useWorkspace, Modal } from './workspace'
 import { CourseFilter } from './CourseFilter'
-import { studentLabel } from './student-identity'
+import { initial, studentLabel } from './student-identity'
 import {
   courseSummary,
   courseMatches,
@@ -57,15 +58,6 @@ const timeLabel = (hours: number) => {
     : Math.floor(mins / 60) + 'h' + (mins % 60 ? ' ' + (mins % 60) + 'm' : '')
 }
 const count = (num: number, word: string) => num + ' ' + word + (num === 1 ? '' : 's')
-const match = (term: string, ...fields: string[]) =>
-  fields.join(' ').toLowerCase().includes(term.trim().toLowerCase())
-const shortName = (name: string) =>
-  name
-    .trim()
-    .split(/\s+/)
-    .map((s, i) => (i ? s.slice(0, 1) + '.' : s))
-    .join(' ')
-
 function Find({
   text,
   value,
@@ -1003,41 +995,39 @@ export function Workload() {
 }
 
 export function Cohorts() {
-  const { data, student, scope, busy, save } = useWorkspace()
+  const { data, student, scope, busy, save, profile } = useWorkspace()
   const [q, setQ] = useState('')
   if (!student)
     return <div className="panel acEmpty">Select a student to see their study groups.</div>
-  const visible = data.courses.filter(
-    (c) => student.courseIds.includes(c.id) && includesCourse(scope, c.id),
-  )
+  const enrolled = data.courses.filter((c) => student.courseIds.includes(c.id))
+  if (!enrolled.length)
+    return (
+      <div className="acPages">
+        <div className="pageHead"><h1>Study circles</h1></div>
+        <div className="panel acEmpty" role="status">
+          No active courses. Study circles will appear when an instructor enrolls you in an
+          active section or restores one of your archived courses.
+        </div>
+      </div>
+    )
+  const visible = enrolled.filter((c) => includesCourse(scope, c.id))
   const membership = (sid: string, cid: string) =>
     data.preferences[sid + ':circle:' + cid] === 'yes'
-  // Instructor previews have the roster. The student login receives only the
-  // shared group information from the server.
-  const directory =
-    data.studyPeers ??
-    data.students
-      .filter((s) => s.id !== student.id)
-      .map((s) => ({
-        name: shortName(s.name),
-        courseIds: s.courseIds,
-        circleIds: s.courseIds.filter((cid) => membership(s.id, cid)),
-      }))
+  const rosterPreview = profile.role === 'instructor' && !student.demo
+  const directory = data.studyPeers ??
+    studyPeersFor(data, student.id, new Set(enrolled.map((c) => c.id)), rosterPreview)
   const peers = directory.filter((s) => visible.some((c) => s.courseIds.includes(c.id)))
-  const groups = visible.filter((c) => match(q, c.code, c.name, 'study circle'))
-  const classmates = peers.filter((s) =>
-    match(
-      q,
-      s.name,
-      ...visible.filter((c) => s.courseIds.includes(c.id)).flatMap((c) => [c.code, c.name]),
-    ),
-  )
+  const { groups, classmates } = circleSearch(visible, peers, q)
   return (
     <div className="acPages">
       <div className="pageHead">
         <div>
           <h1>Study circles</h1>
-          <p>Join a group for one of your courses.</p>
+          <p>
+            {rosterPreview
+              ? 'This instructor preview includes all classmates enrolled in each section.'
+              : 'Only sample classmates appear here. Member counts include you when you join.'}
+          </p>
         </div>
         <div className="actions">
           <Find text="Find a circle or classmate" value={q} onChange={setQ} />
@@ -1050,6 +1040,7 @@ export function Cohorts() {
           {!groups.length && <p className="acEmpty">No matching groups.</p>}
           {groups.map((c) => {
             const joined = membership(student.id, c.id)
+            const { action, confirmation } = circleAction(c, joined)
             const members = peers.filter((s) => s.circleIds.includes(c.id))
             return (
               <div key={c.id} className="acLine">
@@ -1059,13 +1050,13 @@ export function Cohorts() {
                 <div className="acGrow">
                   <strong>{c.name} study circle</strong>
                   <span className="acSmall">
-                    {c.code} · {count(members.length + Number(joined), 'member')}
+                    {circleCourseLabel(c)} · {count(members.length + Number(joined), 'member')}
                   </span>
                 </div>
                 <button
                   className={joined ? 'btn' : 'btn primary'}
                   disabled={busy}
-                  aria-label={(joined ? 'Leave ' : 'Join ') + c.name + ' study circle'}
+                  aria-label={action}
                   onClick={() =>
                     save(
                       (d) => {
@@ -1073,7 +1064,7 @@ export function Cohorts() {
                         if (joined) delete d.preferences[key]
                         else d.preferences[key] = 'yes'
                       },
-                      (joined ? 'Left ' : 'Joined ') + c.name + ' study circle',
+                      confirmation,
                     )
                   }
                 >
@@ -1092,22 +1083,27 @@ export function Cohorts() {
         </section>
         <section className="panel acBox">
           <h2>Classmates</h2>
-          {!classmates.length && <p className="acEmpty">No matching classmates.</p>}
-          {classmates.map((s, index) => (
-            <div className="acLine" key={s.name + '-' + index}>
-              <span className="acMonogram">{s.name.charAt(0).toUpperCase()}</span>
+          {!classmates.length && (
+            <p className="acEmpty">
+              {q.trim() ? 'No matching classmates.' : rosterPreview
+                ? 'No other students are enrolled in the selected courses.'
+                : 'No sample classmates share these courses.'}
+            </p>
+          )}
+          {classmates.map(({ peer, shared }) => (
+            <div className="acLine" key={peer.name}>
+              <span className="acMonogram" aria-hidden="true">{initial(peer.name).toUpperCase()}</span>
               <div className="acGrow">
-                <strong>{s.name}</strong>
-                <span className="acSmall">
-                  {visible
-                    .filter((c) => s.courseIds.includes(c.id))
-                    .map((c) => c.code)
-                    .join(' · ')}
-                </span>
+                <strong>{peer.name}</strong>
+                {shared.map((c) => (
+                  <span className="acSmall circleCourse" key={c.id}>
+                    <span>{circleCourseLabel(c)}</span>
+                    {peer.circleIds.includes(c.id) && membership(student.id, c.id) && (
+                      <span className="circleShared">In your circle</span>
+                    )}
+                  </span>
+                ))}
               </div>
-              {visible.some((c) => s.circleIds.includes(c.id) && membership(student.id, c.id)) && (
-                <span className="acSmall">In your circle</span>
-              )}
             </div>
           ))}
         </section>

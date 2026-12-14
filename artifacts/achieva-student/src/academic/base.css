@@ -538,6 +538,7 @@ input::placeholder {
   padding: 22px 24px 24px;
 }
 .acToast {
+  overflow-wrap: anywhere;
   position: fixed;
   z-index: 200;
   bottom: 28px;
@@ -615,6 +616,11 @@ input::placeholder {
   padding-block: 6px;
   border: 0;
   color: #213893;
+}
+.asStudent button:disabled,
+.asStudent select:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 .asStudent button {
   margin-left: auto;

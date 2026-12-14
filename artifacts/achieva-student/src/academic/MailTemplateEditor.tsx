@@ -112,7 +112,7 @@ export function MailTemplateEditor({
               if (
                 await save((d) => {
                   d.mailTemplate = { ...template, note: template.note.trim() }
-                }, 'Email template saved')
+                }, 'Email template saved', { kind: 'record' })
               )
                 close()
             }}

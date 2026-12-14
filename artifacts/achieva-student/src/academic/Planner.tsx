@@ -333,6 +333,7 @@ function EditItem({ student, editor, close }: EditorProps) {
         }
       },
       planMode ? 'Study plan saved' : 'Alert saved',
+      { kind: 'study', studentId: sid, taskId: task?.id },
     )
     if (ok) {
       if (course && !includesCourse(scope, course)) setCourseId('all')

@@ -50,7 +50,9 @@ export function matchesCourseQuery(c: Course, input: string, extra: string, titl
   // Bare searches support partial words. A code with an explicit section or
   // term must match as a unit, including its department and all its digits.
   const qualified = query.match(/^(.+?) (?:sec(?:tion)? |(?:winter|spring|summer|fall) \d{4}\b)/)
-  if (qualified) {
+  // With no course code, “Section 01 Fall 2026” starts with a section
+  // filter. Real codes such as SEC 101 still match the code loop below.
+  if (qualified && !/^(?:section|sec) /.test(qualified[1]!)) {
     const prefix = key(qualified[1]!)
     const codeLike = /^[\p{L}.-]+ ?\d+[\p{L}\d.-]*$/u.test(qualified[1]!)
     if (prefix !== compact && (codeLike || compact.startsWith(prefix) || copied)) return false

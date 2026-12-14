@@ -164,7 +164,11 @@ export type Workspace = State & {
   retryMail: (id: string) => Promise<boolean>
   testDelivery: () => Promise<string>
   inboxRequest: <T>(path: string, options?: { signal?: AbortSignal; body?: unknown }) => Promise<T>
-  save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
+  save: (
+    update: (draft: Data) => void,
+    message?: string,
+    draft?: import('./draft-recovery.ts').Draft,
+  ) => Promise<boolean>
   busy: boolean
   navigate: (path: string, mode?: 'opt-in-roster' | 'course-list') => void
   notify: (message: string) => void

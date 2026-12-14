@@ -31,7 +31,7 @@ import {
   type Task,
 } from './types'
 import { matchesStudent, includesCourse } from './course-scope'
-import { studentLabel } from './student-identity'
+import { abbreviatedName, initial, studentLabel } from './student-identity'
 import { normalizedEmail, validEmail, hasEmailConsent } from './student-email'
 import { hiddenByFilters, rosterRows, studentGradeScope } from './roster'
 import { readSort, StudentSort } from './StudentSort'
@@ -74,7 +74,7 @@ const nameParts = (name: string) =>
   name
     .trim()
     .split(/\s+/)
-    .map((p) => p.charAt(0))
+    .map(initial)
     .slice(0, 2)
     .join('')
     .toUpperCase()
@@ -393,6 +393,7 @@ function StudentEditor({
         } else d.students.push(student)
       },
       original ? 'Student updated' : 'Student added',
+      removed.length ? undefined : { kind: 'record' },
     )
     if (ok) {
       onSaved(student)
@@ -414,11 +415,19 @@ function StudentEditor({
             required
             maxLength={100}
             placeholder="Student name"
+            aria-describedby={isSample ? 'sampleNameVisibility' : undefined}
             autoComplete="off"
             value={record.name}
             onChange={(e) => update({ name: e.target.value })}
           />
         </label>
+        {isSample && (
+          <p id="sampleNameVisibility" className="insHelp">
+            This is a sample record. Classmates in shared courses can see{' '}
+            <strong>{abbreviatedName(record.name) || 'the abbreviated name'}</strong> in Cohorts.
+            Use a fictional name.
+          </p>
+        )}
         <label className="field">
           Email address
           <input
@@ -1114,6 +1123,7 @@ function TaskEditor({
           }
         },
         original ? 'Task updated' : 'Task added',
+        revise || excluded.length ? undefined : { kind: 'record' },
       )
     )
       close(updated)
@@ -1305,6 +1315,7 @@ function GradeEditor({
           else d.grades[index] = grade
         },
         current ? 'Grade updated' : 'Grade added',
+        { kind: 'record' },
       )
     )
       close(grade)

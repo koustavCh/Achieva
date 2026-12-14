@@ -1,6 +1,15 @@
 import { profileHeaders } from './profile-client.ts'
 import type { Profile, State } from './types.ts'
 
+export type Notice = string | { text: string; version: number; studentId?: string }
+
+// A successful save describes one revision in one view. A newer sync may
+// reverse the action, and another preview may be for a different learner.
+export function currentNotice(notice: Notice, version?: number, studentId?: string) {
+  if (typeof notice === 'string') return notice
+  return notice.version === version && notice.studentId === studentId ? notice.text : ''
+}
+
 // Tabs share a hint, never a session, profile, version, or student data. Each
 // listener must read its own authenticated snapshot. Polling covers devices.
 const channelName = 'achieva-workspace-changed'

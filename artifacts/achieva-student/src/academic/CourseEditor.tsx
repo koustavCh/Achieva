@@ -116,6 +116,7 @@ export function CourseEditor({
           else d.courses.push(record)
         },
         original ? 'Course updated' : 'Course created',
+        { kind: 'record' },
       )
     ) {
       close()

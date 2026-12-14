@@ -262,6 +262,17 @@
   flex: 1;
   overflow-wrap: anywhere;
 }
+.circleCourse {
+  flex-wrap: wrap;
+  row-gap: 0.15rem;
+}
+.circleShared {
+  color: #13634a;
+  font-weight: 600;
+  background: #e4f6ee;
+  border-radius: 0.4rem;
+  padding: 0.1rem 0.45rem;
+}
 .acMonogram {
   display: grid;
   place-items: center;

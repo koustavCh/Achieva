@@ -1,3 +1,4 @@
+import { studyPeersFor } from '../src/academic/study-circles'
 import { isAssigned, type Data, type Plan, type Reminder } from '../src/academic/types'
 import { studentTaskLabel } from '../src/academic/task-details'
 import { applyChanges } from './changes'
@@ -46,18 +47,7 @@ export function studentData(data: Data, studentId: string): Data {
   const reads = Object.entries(data.riskReadAt ?? {}).filter(([key]) => alerts.has(key))
   // The sample Study circles screen needs shared group labels and counts.
   // Never return directory records, real classmates or private contact details.
-  const studyPeers = data.students.flatMap((s) => {
-    if (s.id === studentId || !s.demo) return []
-    const shared = s.courseIds.filter((id) => courseIds.has(id))
-    if (!shared.length) return []
-    const name = s.name
-      .trim()
-      .split(/\s+/)
-      .map((part, i) => (i ? part[0] + '.' : part))
-      .join(' ')
-    const circleIds = shared.filter((id) => data.preferences[s.id + ':circle:' + id] === 'yes')
-    return [{ name, courseIds: shared, circleIds }]
-  })
+  const studyPeers = studyPeersFor(data, studentId, courseIds)
   return {
     students: [
       {

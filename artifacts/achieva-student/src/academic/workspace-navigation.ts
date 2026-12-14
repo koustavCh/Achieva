@@ -73,6 +73,12 @@ export function searchTask(task: Task, tasks: readonly Task[], code: string) {
   return { label, description, keywords, title: taskTerms(task.title) }
 }
 
+export function searchPage(url: string, label: string) {
+  return url === '/cohorts'
+    ? { url, label, keywords: 'cohorts study circles', description: 'Study circles' }
+    : { url, label }
+}
+
 export type SearchTarget = {
   label: string
   email?: string
