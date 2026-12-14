@@ -174,7 +174,7 @@ export function calculateRisks(
       .filter(({ task }) => isAssigned(student, task))
       .map((t) => ({ ...t, open: Number(!grades?.has(t.task.id) && !done.has(t.task.id)) }))
     const history = new Map<string, History>()
-    // Only the server requests the start of each uninterrupted High run.
+    // Alert reads use the start of each uninterrupted High run.
     // Group simultaneous grades before evaluating them. Memoize each
     // course, task type and load combination across later target tasks.
     const deadlines = new Map<string, History[]>()

@@ -19,9 +19,20 @@ export function isPlanReminder(plan: Plan | undefined, reminder: Reminder) {
     !!plan &&
     plan.studentId === reminder.studentId &&
     linkedId(plan.id) === reminder.id &&
-    plan.courseId === reminder.courseId &&
+    (plan.courseId === reminder.courseId || (!reminder.courseId && !!reminder.taskId)) &&
     plan.taskId === reminder.taskId
   )
+}
+
+// A task may be the only course link in a saved reminder. Resolve it from
+// the caller's visible tasks before filtering, editing or unlinking the task.
+export function reminderCourse(r: Reminder, tasks: ReadonlyMap<string, Task>) {
+  return r.courseId ?? (r.taskId ? tasks.get(r.taskId)?.courseId : undefined)
+}
+
+// Equivalent UTC and offset timestamps identify the same alert occurrence.
+export function reminderReadAt(reminder: Reminder | undefined, at: number) {
+  return !!reminder?.read && Date.parse(reminder.at) === at
 }
 
 export function linkedReminder(d: Data, plan: Plan) {
@@ -32,6 +43,7 @@ export function linkedReminder(d: Data, plan: Plan) {
 // no task. Retire stale IDs before clearing the only evidence of the move.
 export function unlinkDeletedTask(d: Data, taskId: string) {
   const plans = new Map(d.plans.map((p) => [linkedId(p.id), p]))
+  const removedCourse = d.tasks.find((t) => t.id === taskId)?.courseId
   for (const r of d.reminders) {
     const plan = plans.get(r.id)
     if (
@@ -41,19 +53,33 @@ export function unlinkDeletedTask(d: Data, taskId: string) {
       !isPlanReminder(plan, r)
     )
       r.id = id()
-    if (r.taskId === taskId) delete r.taskId
+    if (r.taskId === taskId) {
+      if (!r.courseId && removedCourse) r.courseId = removedCourse
+      delete r.taskId
+    }
   }
   for (const p of d.plans) if (p.taskId === taskId) delete p.taskId
 }
 
-function standalone(d: Data, r: Reminder) {
+function standalone(d: Data, r: Reminder, retiringTasks?: ReadonlySet<string>) {
   const alert = { ...r, id: id() }
-  if (r.taskId && !d.tasks.some((t) => t.id === r.taskId && t.courseId === r.courseId))
-    delete alert.taskId
+  if (r.taskId) {
+    const task = d.tasks.find((t) => t.id === r.taskId)
+    // A legacy Personal reminder can retain its former plan's ID and a stale
+    // task link. Retiring that enrollment must not delete the detached reminder.
+    if (!task || (r.courseId ? r.courseId !== task.courseId : retiringTasks?.has(r.taskId)))
+      delete alert.taskId
+    else alert.courseId = task.courseId
+  }
   return alert
 }
 
-export function removePlans(d: Data, sid: string, remove: (p: Plan) => boolean) {
+export function removePlans(
+  d: Data,
+  sid: string,
+  remove: (p: Plan) => boolean,
+  retiringTasks?: ReadonlySet<string>,
+) {
   const removed = new Map<string, Plan>()
   d.plans = d.plans.filter((p) => {
     if (p.studentId !== sid || !remove(p)) return true
@@ -64,7 +90,7 @@ export function removePlans(d: Data, sid: string, remove: (p: Plan) => boolean) 
   d.reminders = d.reminders.flatMap((r) => {
     const plan = removed.get(r.id)
     if (!plan || r.studentId !== sid) return [r]
-    return isPlanReminder(plan, r) ? [] : [standalone(d, r)]
+    return isPlanReminder(plan, r) ? [] : [standalone(d, r, retiringTasks)]
   })
 }
 
@@ -98,18 +124,35 @@ export function setPlanDone(d: Data, planId: string, done: boolean) {
 }
 
 export function saveReminder(d: Data, reminder: Reminder) {
+  if (reminder.taskId && !reminder.courseId) {
+    const task = d.tasks.find((t) => t.id === reminder.taskId)
+    if (task) reminder = { ...reminder, courseId: task.courseId }
+  }
   const plan = d.plans.find(
     (p) => p.studentId === reminder.studentId && linkedId(p.id) === reminder.id,
   )
-  const existing = d.reminders.find(
+  const index = d.reminders.findIndex(
     (r) => r.studentId === reminder.studentId && r.id === reminder.id,
   )
+  const existing = d.reminders[index]
   const moved =
     plan && (!isPlanReminder(plan, reminder) || (existing && !isPlanReminder(plan, existing)))
-  d.reminders = d.reminders.filter((r) => r !== existing)
-  d.reminders.push(
-    moved ? standalone(d, reminder) : { ...reminder, read: !!plan?.done || reminder.read },
+  if (moved) {
+    if (existing) d.reminders.splice(index, 1)
+    d.reminders.push(standalone(d, reminder))
+    return
+  }
+  const next = { ...reminder, read: !!plan?.done || reminder.read }
+  // Keep list position and the original field order on an unchanged save.
+  if (!existing) d.reminders.push(next)
+  else if (
+    existing.title !== next.title ||
+    Date.parse(existing.at) !== Date.parse(next.at) ||
+    existing.courseId !== next.courseId ||
+    existing.taskId !== next.taskId ||
+    existing.read !== next.read
   )
+    d.reminders[index] = next
 }
 
 // A missing task parameter is a deliberate blank editor. A supplied task must
@@ -168,17 +211,20 @@ export function alertsFor(data: Data, sid: string, risks: Risk[], now: number): 
         !isPlanReminder(muted.get(r.id), r) &&
         (!r.taskId || assigned.has(r.taskId)),
     )
-    .map((r) => ({
-      id: r.id,
-      type: 'personal',
-      read: r.read,
-      at: r.at,
-      title: r.title,
-      later: !r.read && Date.parse(r.at) > now,
-      courseId: r.courseId,
-      reminder: r,
-      task: r.taskId ? assigned.get(r.taskId) : undefined,
-    }))
+    .map((r) => {
+      const courseId = reminderCourse(r, assigned)
+      return {
+        id: r.id,
+        type: 'personal' as const,
+        read: r.read,
+        at: r.at,
+        title: r.title,
+        later: !r.read && Date.parse(r.at) > now,
+        courseId,
+        reminder: courseId === r.courseId ? r : { ...r, courseId },
+        task: r.taskId ? assigned.get(r.taskId) : undefined,
+      }
+    })
   for (const task of assigned.values()) {
     if (done.has(task.id)) continue
     const remaining = Date.parse(task.due) - now

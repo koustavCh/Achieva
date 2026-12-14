@@ -9,8 +9,10 @@ import {
 } from './academic/profile-client'
 import { readWorkspaceChoices, resumeProfile, saveWorkspaceChoices } from './academic/workspace-selection'
 import { activeWorkspace } from './academic/course-records'
+import { alertVisit, studentBell } from './academic/alert-navigation'
 import { canKeepDraft, type Draft } from './academic/draft-recovery'
-import { workspaceUpdate } from './academic/workspace-update'
+import { workspaceUpdate, type WorkspaceUpdate } from './academic/workspace-update'
+import { checkStudySave, isStudySave, matchesStudySave } from './academic/study-save'
 import { announceWorkspaceSave, currentNotice, watchWorkspaceUpdates, type Notice } from './academic/workspace-sync'
 import {
   workspaceRoute,
@@ -284,8 +286,16 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             </button>
             <button
               className="iconBtn"
-              aria-label={personal ? 'Student alerts' : teach ? 'Risk emails' : 'Risk signals'}
-              onClick={teach ? openRiskEmails : () => go(personal ? '/alerts' : '/risk')}
+              aria-label={personal ? studentBell(unread).label : teach ? 'Risk emails' : 'Risk signals'}
+              onClick={
+                teach
+                  ? openRiskEmails
+                  : () => {
+                      setPop('')
+                      setDialog('')
+                      navigate('/alerts', studentBell(unread).mode)
+                    }
+              }
             >
               <Bell size={20} />
               {unread > 0 && <i className="bellDot" />}
@@ -612,6 +622,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
+  const interrupted = useRef<{ version: number; studentId: string; changes: WorkspaceUpdate } | null>(null)
   const [clock, tick] = useState(Date.now)
   const { data: currentData, risks } = useMemo(
     () => (state ? riskSnapshot(state.data, clock) : { data: undefined, risks: [] }),
@@ -642,7 +653,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   useEffect(() => {
     if (!state) return
     const refresh = () => tick(Date.now())
-    const next = nextWorkspaceTick(state.data.tasks, clock, state.mail)
+    const next = nextWorkspaceTick(state.data.tasks, clock, state.mail, state.data.reminders)
     const timer = window.setTimeout(refresh, Math.max(1, next - Date.now()))
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
@@ -683,6 +694,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const student = state?.data.students.find((s) => s.id === signedInStudent)
   const noticeStudent = view === 'student' ? student?.id : undefined
   const toast = currentNotice(notice, version, noticeStudent)
+  useEffect(() => {
+    const pending = interrupted.current
+    if (pending && (pending.version !== version || pending.studentId !== noticeStudent))
+      interrupted.current = null
+  }, [version, noticeStudent])
   const scopeKey = view === 'student' ? 'student-' + student?.id : view
   const available = useMemo(
     () =>
@@ -804,12 +820,16 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     return () => clearTimeout(timer)
   }, [notice])
   function navigate(p: string, mode?: Parameters<Workspace['navigate']>[1]) {
-    if (newWorkspaceEntry(p, current())) {
+    const bell = (mode === 'alerts-unread' || mode === 'alerts-all') && p === '/alerts' && view === 'student'
+    if (bell || newWorkspaceEntry(p, current())) {
       if (p === route) setVisit((v) => v + 1)
       // Preserve a quota fallback even if the browser reloads before React commits the visit.
       const checkpoint = history.state?.workspaceSelection
       const carry = checkpoint ? { workspaceSelection: checkpoint } : {}
-      if (mode === 'opt-in-roster' && view === 'instructor' && p === '/students') {
+      if (bell && profile && student) {
+        const alertStatus = alertVisit(profile, student.id, mode === 'alerts-unread' ? 'Unread' : 'All')
+        history.pushState({ ...carry, alertStatus }, '', p)
+      } else if (mode === 'opt-in-roster' && view === 'instructor' && p === '/students') {
         const trip = optInEntries(scope)
         history.replaceState({ ...history.state, optInVisit: trip.emails }, '')
         history.pushState({ ...carry, optInVisit: trip.students }, '', p)
@@ -828,6 +848,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   function switchView(role: View, sid?: string) {
     if (state?.profile.role !== 'instructor' || lock.current) return
     setToast('')
+    interrupted.current = null
     if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
       setConflict('')
@@ -847,10 +868,32 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     lock.current = true
     setBusy(true)
     document.querySelectorAll('.dialogError').forEach((el) => (el.textContent = ''))
+    let checking: WorkspaceUpdate | undefined
+    function confirmed(latest: State) {
+      interrupted.current = null
+      setConflict('')
+      setState(latest)
+      announceWorkspaceSave()
+      tick(Date.now())
+      setToast({ text: 'Changes confirmed in the workspace.', version: latest.version, studentId: noticeStudent })
+      return true
+    }
     try {
       const before = currentData ?? state.data
       const data = structuredClone(before)
       update?.(data)
+      if (
+        draft?.kind === 'study' &&
+        draft.editor === 'reminder' &&
+        JSON.stringify(before.reminders) === JSON.stringify(data.reminders)
+      ) {
+        interrupted.current = null
+        setToast({ text: 'No changes to save.', version: state.version, studentId: noticeStudent })
+        return true
+      }
+      const changes = update ? workspaceUpdate(before, data, clock) : undefined
+      const study = noticeStudent && changes && isStudySave(changes) ? changes : undefined
+      checking = study
       const res = await fetch(selection ? '/api/send' : retry ? '/api/retry' : '/api/state', {
         method: retry || selection ? 'POST' : 'PUT',
         headers: { ...profileHeaders(token), ...postHeaders },
@@ -861,9 +904,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             ? { selection }
             : retry
               ? { id: retry }
-              : { changes: workspaceUpdate(before, data) }),
+              : { changes }),
         }),
       })
+      if (!res.ok) checking = undefined
       if (res.status === 401) {
         leave('Your session expired. Please sign in again.')
         return false
@@ -871,11 +915,18 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       if (res.status === 409) {
         // Discard stale confirmation closures and selections. Never replay a destructive action.
         setToast('')
+        const prior = interrupted.current
         const latest = await load(!!draft)
         if (!latest) {
           setState(undefined)
           return false
         }
+        interrupted.current = null
+        if (
+          study && prior && prior.version === state.version && prior.studentId === noticeStudent &&
+          matchesStudySave(state, prior.changes, latest) && matchesStudySave(state, study, latest)
+        )
+          return confirmed(latest)
         if (draft && canKeepDraft(draft, state, latest)) {
           // Keep local inputs mounted. A second, explicit submit must validate
           // them against the refreshed workspace and use its new version.
@@ -907,6 +958,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         return false
       }
       const response = await res.json()
+      checking = undefined
+      interrupted.current = null
       if (!res.ok) throw Error(response.error || 'Could not save changes.')
       setConflict('')
       setState(response)
@@ -926,12 +979,31 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             (accepted < selection.length ? ' Check delivery statuses.' : ''),
         )
       } else {
-        setToast({ text: message || 'Changes saved', version: response.version, studentId: noticeStudent })
+        const changedRisk = study?.alerts?.some(
+          ([key, read]) => read && key.startsWith('risk:') && !response.data.dismissed.includes(key),
+        )
+        setToast({
+          text: changedRisk
+            ? 'Risk changed while saving. Review the latest unread alerts.'
+            : message || 'Changes saved',
+          version: response.version,
+          studentId: noticeStudent,
+        })
       }
       return true
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'Could not save. Please try again.'
-      setToast(message)
+      let message = e instanceof Error ? e.message : 'Could not save. Please try again.'
+      if (checking && noticeStudent) {
+        const latest = await checkStudySave(token, state, checking)
+        if (typeof latest === 'number') {
+          leave(sessionNotice(latest))
+          return false
+        }
+        if (latest) return confirmed(latest)
+        interrupted.current = { version: state.version, studentId: noticeStudent, changes: checking }
+        message = 'Could not confirm the save. Check the latest records before trying again.'
+      }
+      setToast(noticeStudent ? { text: message, version: state.version, studentId: noticeStudent } : message)
       const el = Array.from(document.querySelectorAll('.dialogError')).at(-1)
       if (el) el.textContent = message
       return false

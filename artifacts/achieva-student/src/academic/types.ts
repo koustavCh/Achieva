@@ -170,7 +170,7 @@ export type Workspace = State & {
     draft?: import('./draft-recovery.ts').Draft,
   ) => Promise<boolean>
   busy: boolean
-  navigate: (path: string, mode?: 'opt-in-roster' | 'course-list') => void
+  navigate: (path: string, mode?: 'opt-in-roster' | 'course-list' | 'alerts-unread' | 'alerts-all') => void
   notify: (message: string) => void
   switchView: (view: View, studentId?: string) => void
 }

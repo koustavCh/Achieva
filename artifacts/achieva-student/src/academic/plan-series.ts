@@ -1,4 +1,4 @@
-import { linkedReminder, savePlan } from './plan-actions.ts'
+import { linkedReminder, reminderReadAt, savePlan } from './plan-actions.ts'
 import { id, type Data, type Plan } from './types.ts'
 
 export type RepeatInterval = 'none' | 'daily' | 'weekly'
@@ -92,9 +92,10 @@ export function saveSeries(
     return {
       plan,
       reminder: {
-        title: keep ? (keep.title === prior.title ? plan.title : keep.title) : alert.title,
+        // Changing when a reminder fires must preserve its own wording.
+        title: old && old.title !== prior.title ? old.title : keep ? plan.title : alert.title,
         at: at.toISOString(),
-        read: !!old && old.read && Date.parse(old.at) === +at,
+        read: reminderReadAt(old, +at),
       },
     }
   })

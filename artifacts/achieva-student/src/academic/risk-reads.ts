@@ -1,5 +1,6 @@
 import { calculateRisks } from './risk.ts'
 import type { Data, Risk } from './types.ts'
+import type { WorkspaceUpdate } from './workspace-update.ts'
 
 const key = (risk: Risk) => 'risk:' + risk.studentId + ':' + risk.taskId
 
@@ -27,27 +28,59 @@ export function riskSnapshot(data: Data, now: number, studentId?: string) {
   return { data: current, risks }
 }
 
+export function riskIntervals(data: Data, now: number, studentId?: string) {
+  const since = new Map<Risk, number>()
+  const scoped = studentId
+    ? { ...data, students: data.students.filter((s) => s.id === studentId) }
+    : data
+  calculateRisks(scoped, now, since)
+  return new Map([...since].map(([risk, start]) => [key(risk), start]))
+}
+
 // Only the server owns timestamps. An edit can change the calculated start of
 // the High interval without interrupting it. Preserve the read in that case.
-export function reconcileRiskReads(before: Data, after: Data, now: number, studentId?: string) {
+export function reconcileRiskReads(
+  before: Data,
+  after: Data,
+  now: number,
+  studentId?: string,
+  options: {
+    edits?: WorkspaceUpdate['alerts']
+    storedReads?: Data['riskReadAt']
+    legacyList?: boolean
+  } = {},
+) {
+  const echoed = after.riskReadAt
   delete after.riskReadAt
   if (!after.dismissed.some((id) => id.startsWith('risk:'))) return
-  const intervals = (data: Data) => {
-    const since = new Map<Risk, number>()
-    const scoped = studentId
-      ? { ...data, students: data.students.filter((s) => s.id === studentId) }
-      : data
-    calculateRisks(scoped, now, since)
-    return new Map([...since].map(([risk, start]) => [key(risk), start]))
-  }
-  const previous = intervals(before)
-  const next = intervals(after)
+  const previous = riskIntervals(before, now, studentId)
+  const next = riskIntervals(after, now, studentId)
   const alreadyRead = new Set(before.dismissed)
+  // An older tab replaces the whole list. A stale receipt alongside other
+  // changes must not dismiss a new High. Allow an explicit, single re-read.
+  const displayed = new Map(
+    options.edits?.filter((entry) => entry.length === 3).map(([id, , start]) => [id, start]),
+  )
+  const incoming = !options.edits && options.storedReads && new Set(after.dismissed)
+  const singleRead =
+    incoming &&
+    incoming.size === alreadyRead.size + 1 &&
+    before.dismissed.every((id) => incoming.has(id))
   const receipts: Record<string, number> = {}
   after.dismissed = after.dismissed.filter((id) => {
     if (!id.startsWith('risk:')) return true
     const stamp = before.riskReadAt?.[id]
     const start = next.get(id)
+    if (!alreadyRead.has(id)) {
+      if (displayed.has(id) && displayed.get(id) !== previous.get(id)) return false
+      if (options.legacyList && start === undefined) return false
+      if (
+        incoming &&
+        options.storedReads?.[id] !== undefined &&
+        (!singleRead || start === undefined || echoed?.[id] !== undefined)
+      )
+        return false
+    }
     if (alreadyRead.has(id) && previous.has(id) !== next.has(id)) return false
     if (start !== undefined) receipts[id] = stamp !== undefined && stamp >= start ? stamp : now
     else if (studentId && stamp !== undefined) receipts[id] = stamp

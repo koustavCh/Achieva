@@ -79,6 +79,11 @@
   padding: 18px 22px;
   border-bottom: 1px solid var(--study-border);
 }
+.study-inbox .alert-read-scope {
+  flex-basis: 100%;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
 .study-option {
   display: flex;
   gap: 8px;

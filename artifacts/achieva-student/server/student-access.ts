@@ -143,5 +143,5 @@ export function applyStudentChanges(data: Data, studentId: string, changes: unkn
     }
     merged.preferences = preferences
   }
-  return applyChanges(data, { ...changes, fields: merged })
+  return applyChanges(data, { ...changes, fields: merged }, alerts)
 }

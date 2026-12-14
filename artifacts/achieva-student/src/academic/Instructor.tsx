@@ -523,8 +523,8 @@ function StudentEditor({
               .map((c) => c.code)
               .join(', ')}{' '}
             and delete grades, task progress, study plans and course alerts for those courses. The
-            student also leaves their study circles and loses those course favorites. Personal
-            alerts are kept.
+            student also leaves their study circles and loses those course favorites. Reminders
+            linked to those courses, tasks or plans are removed. Personal reminders without a course are kept.
           </label>
         )}
         {isSample ? (
@@ -1715,9 +1715,9 @@ export function Gradebook() {
       ),
       action: async () => {
         const ok = await save((d) => {
+          unlinkDeletedTask(d, t.id)
           d.tasks = d.tasks.filter((k) => k.id !== t.id)
           d.grades = d.grades.filter((g) => g.taskId !== t.id)
-          unlinkDeletedTask(d, t.id)
           for (const student of Object.keys(d.completed))
             d.completed[student] = d.completed[student].filter((task) => task !== t.id)
           clearTaskReads(

@@ -107,7 +107,8 @@ export function SectionRoster({ course, filtered }: { course: Course; filtered: 
                     <p>
                       This permanently removes {grades} {grades === 1 ? 'grade' : 'grades'}, task
                       progress, study plans, course alerts, favorites and study circle memberships
-                      in this section. Other sections and personal alerts are kept.
+                      in this section. Reminders linked to its tasks or plans are removed too.
+                      Other sections and personal reminders without a course are kept.
                     </p>
                     <label className="insCheck">
                       <input

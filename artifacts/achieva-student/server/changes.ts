@@ -16,13 +16,13 @@ const writable = new Set([
   'emailEnabled',
 ])
 // The caller checks the base version first and validates the whole result after merging.
-export function applyChanges(before: Data, input: unknown) {
+export function applyChanges(before: Data, input: unknown, ownAlerts?: ReadonlySet<string>) {
   if (
     !object(input) ||
     !object(input.fields) ||
     !Array.isArray(input.grades) ||
     Object.keys(input.fields).some((name) => !writable.has(name)) ||
-    Object.keys(input).some((name) => name !== 'fields' && name !== 'grades')
+    Object.keys(input).some((name) => name !== 'fields' && name !== 'grades' && name !== 'alerts')
   )
     throw new Problem('Invalid workspace changes.')
   // A delete must be a separate operation after all dependencies have been
@@ -67,5 +67,27 @@ export function applyChanges(before: Data, input: unknown) {
       grades.set(key, grade)
     }
   }
-  return { ...before, ...input.fields, grades: [...grades.values()] }
+  const next = { ...before, ...input.fields, grades: [...grades.values()] }
+  if ('alerts' in input) {
+    if (!Array.isArray(input.alerts) || 'dismissed' in input.fields)
+      throw new Problem('Invalid alert changes.')
+    const dismissed = new Set(before.dismissed)
+    const changed = new Set<string>()
+    for (const entry of input.alerts) {
+      if (!Array.isArray(entry) || (entry.length !== 2 && entry.length !== 3))
+        throw new Problem('Invalid alert change.')
+      const [id, read, highSince] = entry
+      if (typeof id !== 'string' || typeof read !== 'boolean' || changed.has(id))
+        throw new Problem('Invalid or duplicate alert change.')
+      if (ownAlerts && !ownAlerts.has(id))
+        throw new Problem('Only your own study records can be changed.', 403)
+      if (entry.length === 3 && (!id.startsWith('risk:') || !read || !Number.isSafeInteger(highSince)))
+        throw new Problem('Invalid alert period.')
+      changed.add(id)
+      if (read) dismissed.add(id)
+      else dismissed.delete(id)
+    }
+    next.dismissed = [...dismissed]
+  }
+  return next
 }

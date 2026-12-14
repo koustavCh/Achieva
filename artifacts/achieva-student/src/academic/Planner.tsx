@@ -40,10 +40,11 @@ import {
   deadlineWarning,
   sessionDetails,
   sessionWhen,
-  timeReferences,
 } from './planner-time'
 import { courseLabels, signalTaskLabels } from './signal-task-labels'
 import { taskQualifier } from './task-details'
+import { alertLabels } from './alert-labels'
+import { alertFilters, alertVisit, markScope, restoredFilter, type AlertFilter } from './alert-navigation'
 import {
   dateLabel,
   id,
@@ -63,8 +64,11 @@ import {
   editorTask,
   gradedIds,
   isPlanReminder,
+  linkedId,
   linkedReminder,
   removePlans,
+  reminderCourse,
+  reminderReadAt,
   saveReminder,
   setPlanDone,
   type AlertItem,
@@ -159,17 +163,16 @@ type Editor = {
 }
 type EditorProps = { student: Student; editor: Editor; close: (saved?: Date) => void }
 function EditItem({ student, editor, close }: EditorProps) {
-  const { save, data, scope, setCourseId, busy } = useWorkspace()
-  const taskLabel = useTaskLabels(data)
+  const { save, data, scope, setCourseId, busy, catalog } = useWorkspace()
+  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog])
+  const taskLabel = labels.describe
   const planMode = editor.type === 'plan'
   const plan = editor.item && 'start' in editor.item ? editor.item : undefined
   const reminder = editor.item && 'at' in editor.item ? editor.item : undefined
   const related = plan && linkedReminder(data, plan)
-  const names = courseLabels(data.courses)
+  const names = labels.courses
   const sourcePlan = reminder && data.plans.find((p) => isPlanReminder(p, reminder))
-  const reminderRef = reminder
-    ? timeReferences(data.reminders.filter((r) => r.studentId === student.id)).get(reminder.id)
-    : undefined
+  const reminderRef = reminder && labels.references.get(reminder.id)
   const originalTime = plan?.start ?? reminder?.at
   const identity = plan
     ? sessionDetails(
@@ -179,12 +182,16 @@ function EditItem({ student, editor, close }: EditorProps) {
     : undefined
   const courses = data.courses.filter((c) => student.courseIds.includes(c.id))
   const [course, setCourse] = useState(() => {
+    if (reminder) return reminderCourse(reminder, assignedTasks(data, student)) ?? ''
     if (editor.item) return editor.item.courseId ?? ''
     if (editor.task) return editor.task.courseId
     const selected = scope.ids.find((id) => courses.some((c) => c.id === id))
     return selected ?? (planMode ? (courses[0]?.id ?? '') : '')
   })
   const [taskId, setTask] = useState(editor.item?.taskId ?? editor.task?.id ?? '')
+  const detaching = sourcePlan &&
+    (course !== sourcePlan.courseId || taskId !== (sourcePlan.taskId ?? ''))
+  const paused = sourcePlan?.done && !detaching
   const grades = gradedIds(data, student.id)
   const completed = new Set(data.completed[student.id] ?? [])
   const closed = (task: Task) => grades.has(task.id) || completed.has(task.id)
@@ -201,8 +208,9 @@ function EditItem({ student, editor, close }: EditorProps) {
   )
   // Keep the suggested instant, including its offset, for the lifetime of this editor.
   const [initialTime] = useState(() => originalTime ?? suggestedStart(editor.date).toISOString())
-  const [when, setWhen] = useState(() => localInput(new Date(initialTime)))
-  const [occurrence, setOccurrence] = useState<string>()
+  // The instant belongs to the draft. Reformat it on a zone change without
+  // interpreting an old wall clock value in the device's new time zone.
+  const [time, setTime] = useState(() => ({ instant: initialTime, input: '', prior: initialTime }))
   const [minutes, setMinutes] = useState(String(plan?.minutes ?? 45))
   const [chosenLead, setLead] = useState<string>()
   const [repeat, setRepeat] = useState<'none' | 'daily' | 'weekly'>('none')
@@ -211,7 +219,9 @@ function EditItem({ student, editor, close }: EditorProps) {
   const [error, setError] = useState('')
   const noun = planMode ? 'study plan' : 'alert'
   const sid = student.id
-  const at = editorTime(when, occurrence ?? initialTime)
+  const [itemKey] = useState(() => editor.item?.id ?? id())
+  const at = new Date(time.instant)
+  const when = Number.isFinite(+at) ? localInput(at) : time.input
   const repeated = repeatedTimes(at)
   const warning = task
     ? deadlineWarning(+at, planMode ? Number(minutes) : 0, Date.parse(task.due))
@@ -291,7 +301,7 @@ function EditItem({ student, editor, close }: EditorProps) {
     if (planMode && (!starts.length || dateError))
       return setError(dateError || 'Check the repeating dates.')
     const start = at.toISOString()
-    const key = editor.item?.id ?? id()
+    const key = itemKey
     const name = title.trim()
     const ok = await save(
       (d) => {
@@ -328,12 +338,21 @@ function EditItem({ student, editor, close }: EditorProps) {
             courseId: course || undefined,
             taskId: task?.id,
             at: start,
-            read: reminder?.at === start ? reminder.read : false,
+            read: reminderReadAt(reminder, +at),
           })
         }
       },
       planMode ? 'Study plan saved' : 'Alert saved',
-      { kind: 'study', studentId: sid, taskId: task?.id },
+      {
+        kind: 'study',
+        studentId: sid,
+        courseId: course || undefined,
+        taskId: task?.id,
+        editor: editor.type,
+        itemId: editor.item?.id,
+        saveId: key,
+        following: planMode && apply === 'following',
+      },
     )
     if (ok) {
       if (course && !includesCourse(scope, course)) setCourseId('all')
@@ -378,8 +397,16 @@ function EditItem({ student, editor, close }: EditorProps) {
               {reminder && (
                 <>
                   <br />
-                  {names.get(reminder.courseId ?? '') ?? 'Personal'} · {sessionWhen(reminder.at)}
+                  {names.get(course) ?? 'Personal'} · {sessionWhen(reminder.at)}
                   {reminderRef}
+                </>
+              )}
+              {sourcePlan && (
+                <>
+                  <br />
+                  Linked study plan · {sourcePlan.title} · {sessionWhen(sourcePlan.start)}
+                  <br />
+                  Only the reminder will be deleted. The study plan will stay in Planner.
                 </>
               )}
               {task && (
@@ -400,6 +427,7 @@ function EditItem({ student, editor, close }: EditorProps) {
               <p className="session-original">
                 Saved alert · {sessionWhen(reminder.at)}
                 {reminderRef}
+                {sourcePlan && <> · Linked study plan · {sourcePlan.title}</>}
               </p>
             )}
             <label className="field">
@@ -432,13 +460,12 @@ function EditItem({ student, editor, close }: EditorProps) {
                   {!planMode && <option value="">Personal</option>}
                   {courses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.code} · {c.name}
+                      {names.get(c.id) ?? c.code} · {c.name}
                     </option>
                   ))}
                 </select>
               </label>
-              {sourcePlan &&
-                (course !== sourcePlan.courseId || taskId !== (sourcePlan.taskId ?? '')) && (
+              {detaching && (
                   <p role="status">
                     This alert will be independent of <strong>{sourcePlan.title}</strong>. Changing
                     or deleting that study plan will no longer affect this alert.
@@ -463,7 +490,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                     <option value="">No linked task</option>
                     {taskOptions.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.title} · {taskQualifier(t, data.tasks, '') || dayText(new Date(t.due))}
+                        {t.title} · {taskLabel(t).due}
                         {grades.has(t.id) ? ' · Graded' : completed.has(t.id) ? ' · Completed' : ''}
                       </option>
                     ))}
@@ -479,8 +506,10 @@ function EditItem({ student, editor, close }: EditorProps) {
                   value={when}
                   required
                   onChange={(e) => {
-                    setWhen(e.target.value)
-                    setOccurrence(undefined)
+                    const input = e.target.value
+                    const choice = editorTime(input, time.prior)
+                    const instant = Number.isFinite(+choice) ? choice.toISOString() : ''
+                    setTime({ input, instant, prior: instant || time.prior })
                     setError('')
                   }}
                 />
@@ -509,7 +538,8 @@ function EditItem({ student, editor, close }: EditorProps) {
                 <select
                   value={at.toISOString()}
                   onChange={(e) => {
-                    setOccurrence(e.target.value)
+                    const instant = e.target.value
+                    setTime({ input: when, instant, prior: instant })
                     setError('')
                   }}
                 >
@@ -602,6 +632,12 @@ function EditItem({ student, editor, close }: EditorProps) {
                 )}
               </div>
             )}
+            {!planMode && +at <= Date.now() && !paused && (
+              <p role="status" className="study-warn">
+                This alert time has passed. {reminderReadAt(reminder, +at)
+                  ? 'It will stay read.' : 'It will be unread immediately after saving.'}
+              </p>
+            )}
             {dateError && !error && <p className="study-warn">{dateError}</p>}
             {planMode && finish && (
               <div className="session-summary" aria-live="polite">
@@ -657,7 +693,8 @@ function EditItem({ student, editor, close }: EditorProps) {
                 ? plan?.done && lead !== 'none'
                   ? 'This alert stays paused until you reopen the completed plan.'
                   : ''
-                : 'Your reminder appears in Alerts and becomes unread at the selected time.'}
+                : paused ? 'This alert stays paused until you reopen the completed plan.'
+                  : 'Reminders appear in Alerts. Only reminders without a course are kept when you leave a course.'}
             </p>
           </>
         )}
@@ -1360,16 +1397,26 @@ export function Alerts() {
   )
 }
 function AlertPage({ student }: { student: Student }) {
-  const { data, risks, busy, save, navigate, scope } = useWorkspace()
+  const { data, risks, busy, save, navigate, scope, catalog, profile } = useWorkspace()
   const sid = student.id
-  const [filter, setFilter] = useState('All')
+  const [filter, select] = useState<AlertFilter>(() =>
+    typeof history === 'undefined' ? 'All' : restoredFilter(history.state?.alertStatus, profile, sid))
+  function setFilter(next: AlertFilter) {
+    select(next)
+    try {
+      history.replaceState({ ...history.state, alertStatus: alertVisit(profile, sid, next) }, '', location.href)
+    } catch {
+      // Even a full or unavailable history store should allow local filtering.
+    }
+  }
   const { editor, setEditor, dismiss, invalidLink } = useEditor('reminder', student)
   const now = useClock()
-  const taskLabel = useTaskLabels(data)
-  const reminderRefs = useMemo(
-    () => timeReferences(data.reminders.filter((r) => r.studentId === sid)),
-    [data.reminders, sid],
-  )
+  const labels = useMemo(() => alertLabels(data, student, catalog), [data, student, catalog])
+  const taskLabel = labels.describe
+  const reminderRefs = labels.references
+  const sources = useMemo(() => new Map(
+    data.plans.filter(p => p.studentId === sid).map(p => [linkedId(p.id), p])
+  ), [data.plans, sid])
   const items = alertsFor(data, sid, risks, now).filter(
     (a) => !a.courseId || includesCourse(scope, a.courseId),
   )
@@ -1401,7 +1448,7 @@ function AlertPage({ student }: { student: Student }) {
       <section className="panel study-inbox">
         <div className="study-header">
           <div className="study-switch">
-            {['All', 'Unread', 'Scheduled', 'Read'].map((f) => (
+            {alertFilters.map((f) => (
               <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
                 {f}
                 {f === 'Unread' ? ' (' + unread.length + ')' : ''}
@@ -1410,6 +1457,7 @@ function AlertPage({ student }: { student: Student }) {
           </div>
           <button
             className="study-text"
+            aria-describedby="alert-read-scope"
             disabled={busy || !unread.length}
             onClick={() =>
               void save((d) => {
@@ -1419,31 +1467,36 @@ function AlertPage({ student }: { student: Student }) {
           >
             <CheckCheck size={17} /> Mark all read
           </button>
+          <span id="alert-read-scope" className="alert-read-scope">
+            {markScope(unread.length, scope.ids.length > 0, filter === 'Scheduled' || filter === 'Read')}
+          </span>
         </div>
         {visible.map((item) => {
           const r = item.reminder
+          const source = r && sources.get(r.id)
+          const linked = source && r && isPlanReminder(source, r) ? source : undefined
           const task = item.task
           const course = task
             ? taskLabel(task).course
-            : data.courses.find((c) => c.id === item.courseId)?.code
+            : labels.courses.get(item.courseId ?? '')
           const actionName = item.title + (task ? taskLabel(task).qualifier : '')
           const alarmTime = r ? sessionWhen(r.at) + (reminderRefs.get(r.id) ?? '') : ''
           const actionTime = r
             ? ' · ' +
               (task && taskLabel(task).qualifier ? '' : (course ?? 'Personal') + ' · ') +
               alarmTime +
-              (task && !item.title.includes(task.title) ? ' · ' + task.title : '')
+              (task && !item.title.includes(task.title) ? ' · ' + task.title : '') +
+              (linked && linked.title !== item.title ? ' · Study plan ' + linked.title : '')
             : ''
           const kind =
             item.type === 'risk'
-              ? 'High risk · Demo estimate'
+              ? 'High risk · Demo estimate' + (Date.parse(item.at) <= now ? ' · Overdue' : '')
               : item.type === 'due'
                 ? Date.parse(item.at) <= now
                   ? 'Overdue'
                   : 'Due soon'
-                : item.later
-                  ? 'Scheduled'
-                  : 'Personal alert'
+                : (item.later ? 'Scheduled · ' : '') +
+                  (linked ? 'Study plan reminder' : task ? 'Task reminder' : course ? 'Course reminder' : 'Personal alert')
           return (
             <div
               key={item.id}
@@ -1467,10 +1520,11 @@ function AlertPage({ student }: { student: Student }) {
                 <small>
                   {r ? '' : 'Due '}
                   {r ? alarmTime : task && taskLabel(task).due}
+                  {linked && linked.title !== item.title ? ' · Plan · ' + linked.title : ''}
                   {r && task && (
                     <>
                       {r.title !== task.title ? ' · ' + task.title : ''}
-                      {taskQualifier(task, data.tasks, ' · Due ')}
+                      {taskLabel(task).detail && ' · Due ' + taskLabel(task).detail}
                     </>
                   )}
                 </small>

@@ -1,5 +1,6 @@
 import { inbox, type InboxEnv } from './inbox'
 import { reconcileRiskReads, riskSnapshot } from '../src/academic/risk-reads'
+import type { WorkspaceUpdate } from '../src/academic/workspace-update'
 import { seedData } from '../src/academic/seed'
 import type { Data, State } from '../src/academic/types'
 import { captureGradeRisk } from './grade-risk'
@@ -197,7 +198,18 @@ export async function handleApi(
         if (typeof body.id !== 'string' || !body.id.trim())
           throw new Problem('Missing message ID.', 400)
       } else {
+        // Keep the previous server stamps for tabs that still submit the
+        // entire read list. The merge below validates each delta before use.
+        const storedReads = state.data.riskReadAt
         if (state.data.riskReadAt) state.data = riskSnapshot(state.data, now, studentId).data
+        const reconcileReads = (after: Data) => {
+          const changes = body.changes as WorkspaceUpdate | undefined
+          reconcileRiskReads(state.data, after, now, studentId, {
+            edits: changes?.alerts,
+            legacyList: !!changes?.fields.dismissed,
+            storedReads,
+          })
+        }
         // Materialize clock-only changes before applying edits. An edit that
         // creates a new preview gets the edit time, even for an older grade.
         state.mail = reconcile(state.data, state.mail, false, undefined, now, undefined, true)
@@ -207,7 +219,7 @@ export async function handleApi(
           const merged = applyStudentChanges(state.data, studentId, body.changes)
           validate(merged, state.data)
           recordPlanCompletions(state.data, merged, now)
-          reconcileRiskReads(state.data, merged, now, studentId)
+          reconcileReads(merged)
           state.data = merged
           // A personal save cannot trigger delivery or change instructor settings.
           state.mail = reconcile(state.data, state.mail, false, undefined, now)
@@ -232,7 +244,7 @@ export async function handleApi(
         recordPlanCompletions(state.data, body.data, now)
         rememberMailTitles(state.data, body.data)
         reopenRescheduledAlerts(state.data, body.data)
-        reconcileRiskReads(state.data, body.data, now)
+        reconcileReads(body.data)
         captureGradeRisk(state.data, body.data, now)
         state.data = body.data
         if (!emailConfigured && state.data.emailEnabled) {

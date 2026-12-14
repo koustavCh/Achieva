@@ -32,7 +32,12 @@ export function resetEnrollment(d: Data, sid: string, courses: string[]) {
 export function dropEnrollment(d: Data, sid: string, removed: string[], all = false) {
   const taskIds = new Set(d.tasks.filter((t) => removed.includes(t.courseId)).map((t) => t.id))
   d.grades = d.grades.filter((g) => g.studentId !== sid || (!all && !taskIds.has(g.taskId)))
-  removePlans(d, sid, (p) => all || removed.includes(p.courseId) || taskIds.has(p.taskId ?? ''))
+  removePlans(
+    d,
+    sid,
+    (p) => all || removed.includes(p.courseId) || taskIds.has(p.taskId ?? ''),
+    taskIds,
+  )
   d.reminders = d.reminders.filter(
     (r) =>
       r.studentId !== sid ||

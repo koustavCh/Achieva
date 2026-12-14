@@ -29,12 +29,30 @@ export function repeatedTimes(at: Date) {
 export function editorTime(input: string, saved?: string) {
   if (saved && localInput(new Date(saved)) === input) return new Date(saved)
   const at = new Date(input)
-  return Number.isFinite(+at) && localInput(at) === input ? at : new Date(NaN)
+  if (!Number.isFinite(+at) || localInput(at) !== input) return new Date(NaN)
+  // Keep the chosen side of an autumn clock change as the minutes change.
+  // Never carry an offset across dates or accept a skipped local time.
+  if (saved) {
+    const previous = new Date(saved)
+    if (
+      Number.isFinite(+previous) &&
+      localDay(at) === localDay(previous) &&
+      at.getTimezoneOffset() !== previous.getTimezoneOffset()
+    ) {
+      return (
+        repeatedTimes(at).find((t) => t.getTimezoneOffset() === previous.getTimezoneOffset()) ?? at
+      )
+    }
+  }
+  return at
 }
 
 export function deadlineWarning(start: number, minutes: number, due: number) {
   if (start > due) return 'This is after the deadline.'
-  if (start === due) return 'This session starts at the deadline.'
+  if (start === due)
+    return minutes === 0
+      ? 'This alert is set for the deadline.'
+      : 'This session starts at the deadline.'
   if (start + minutes * 60000 > due) return 'This session ends after the deadline.'
   return ''
 }
@@ -52,14 +70,15 @@ export function sessionWhen(iso: string) {
 
 // Derive references before applying view filters, so filtering or finishing one
 // occurrence never changes which record a repeated title identifies.
-export function timeReferences(items: (Plan | Reminder)[]) {
+export function timeReferences(items: (Plan | Reminder)[], described?: (id: string) => boolean) {
   const slots = new Map<string, string[]>()
   for (const item of items) {
     const when = 'start' in item ? item.start : item.at
     const slot = JSON.stringify([
       searchKey(item.title),
       item.courseId,
-      item.taskId,
+      // Alerts can share a display name even when their task links differ.
+      'start' in item || (item.taskId && described?.(item.taskId)) ? item.taskId : undefined,
       Math.floor(Date.parse(when) / 60000),
     ])
     if (!slots.has(slot)) slots.set(slot, [])
