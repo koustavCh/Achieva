@@ -275,6 +275,44 @@
 .acLine + .acLink {
   margin-top: 1rem;
 }
+.workloadBreakdown {
+  container: workload / inline-size;
+}
+.workloadHint {
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  margin: 0.8rem 0 0;
+}
+form .workloadHint {
+  margin: 0 0 1rem;
+}
+.workloadBreakdown .acLine {
+  display: grid;
+  grid-template-columns: fit-content(38%) minmax(0, 1fr) fit-content(30%);
+  overflow-wrap: anywhere;
+}
+.workloadBreakdown .acLine .acCode {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workloadBreakdown .acLine > strong {
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@container workload (max-width: 26rem) {
+  .workloadBreakdown .acLine {
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  }
+  .workloadBreakdown .acLine .acCode {
+    grid-column: 1 / -1;
+  }
+}
 .acTrack {
   display: block;
   height: 0.55rem;

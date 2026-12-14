@@ -61,6 +61,8 @@ export type Plan = {
   start: string
   minutes: number
   done: boolean
+  // Absent for unfinished sessions and completions recorded before Version 27.
+  completedAt?: string
 }
 export type Reminder = {
   id: string

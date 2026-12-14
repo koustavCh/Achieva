@@ -37,6 +37,7 @@ const loader = registerHooks({
 const { Context } = await import('./workspace.tsx')
 const { Planner, Alerts } = await import('./Planner.tsx')
 const { Overview } = await import('./Overview.tsx')
+const { Workload } = await import('./Courses.tsx')
 loader.deregister()
 
 const student = { id: 'student', courseIds: ['bio'] }
@@ -285,5 +286,63 @@ test('Overview and Alerts distinguish a series across years and identical slots'
     assert.equal(new Set(labels).size, 3)
     for (const p of sessions)
       assert.ok(labels.some((label) => label.includes(sessionWhen(p.start))))
+  }
+})
+
+function workloadPage(t, courses, sessions) {
+  globalThis.window = { location: { search: '?date=2026-12-14' } }
+  t.after(() => {
+    delete globalThis.window
+  })
+  const data = { courses, students: [student], plans: sessions, tasks: [], preferences: {} }
+  const value = { data, student, view: 'student', risks: [], scope: { ids: [], match: 'any' } }
+  return renderToStaticMarkup(createElement(Context.Provider, { value }, createElement(Workload)))
+}
+
+test('Workload explains an empty enrollment and disables new sessions until a course returns', (t) => {
+  const empty = workloadPage(t, [], [])
+  assert.match(empty, /No active courses.*restores an archived course/)
+  assert.match(empty, /<button[^>]*disabled=""[^>]*>[^]*?Add study block/)
+  const restored = workloadPage(t, [course], [])
+  assert.doesNotMatch(restored, /No active courses|disabled=""/)
+  assert.match(restored, /Biology/)
+})
+
+test('course code, name, count and duration survive long sections with a narrow-panel layout', (t) => {
+  const code = 'BIOMEDICAL IMMUNOLOGY 12 · Section Engineering West Evening · Summer 2027'
+  const plan = {
+    ...plans[0],
+    taskId: undefined,
+    start: '2026-12-15T12:00Z',
+    minutes: 90,
+    done: true,
+  }
+  const page = workloadPage(t, [{ ...course, code }], [plan])
+  const row = page.slice(page.indexOf('workloadBreakdown'))
+  for (const item of [code, 'Biology', '1 study block', '1h 30m / 1h 30m'])
+    assert.ok(row.includes(item), item)
+  const css = readFileSync(new URL('./courses.css', import.meta.url), 'utf8')
+  assert.match(
+    css,
+    /\.workloadBreakdown \.acLine \.acCode\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/,
+  )
+  assert.match(css, /@container workload[^@]*grid-column: 1 \/ -1;/)
+})
+
+test('Workload identifies the viewing time zone when the same session crosses local week boundaries', (t) => {
+  const old = process.env.TZ
+  t.after(() => {
+    if (old === undefined) delete process.env.TZ
+    else process.env.TZ = old
+  })
+  const plan = { ...plans[0], taskId: undefined, start: '2026-12-14T05:30Z', minutes: 75 }
+  for (const [tz, duration] of [
+    ['America/New_York', '1h 15m'],
+    ['America/Los_Angeles', '0m'],
+  ]) {
+    process.env.TZ = tz
+    const page = workloadPage(t, [course], [plan])
+    assert.ok(page.includes(tz.replace(/_/g, ' ')))
+    assert.ok(page.includes('0m completed of ' + duration + ' scheduled'))
   }
 })

@@ -6,8 +6,9 @@ import { SectionRoster } from './SectionRoster'
 import { termLabel, termOrder } from './course-identity'
 import { CourseEditor, CourseActions } from './CourseEditor'
 import { useEffect, useState } from 'react'
-import { addDays, differenceInCalendarWeeks, format, isSameDay, startOfWeek } from 'date-fns'
-import { plannerDate, plannerPath } from './planner-time'
+import { addDays, format, isSameDay } from 'date-fns'
+import { localDay, moveCalendar } from './planner-time'
+import { saveWeeklyGoal, studyStreak, workloadSearch, workloadWeek } from './workload'
 import {
   Activity,
   BookOpen,
@@ -48,8 +49,6 @@ import {
 } from './types'
 import './courses.css'
 
-const dayKey = (d: Date) => format(d, 'yyyy-MM-dd')
-const monday = (offset: number) => addDays(startOfWeek(new Date(), { weekStartsOn: 1 }), offset * 7)
 const hours = (plans: Plan[]) => plans.reduce((sum, p) => sum + p.minutes, 0) / 60
 const timeLabel = (hours: number) => {
   const mins = Math.round(hours * 60)
@@ -90,28 +89,37 @@ function Find({
   )
 }
 function WeekPicker({
-  offset,
+  start,
+  current,
   change,
-  days = 7,
 }: {
-  offset: number
-  change: (offset: number) => void
-  days?: number
+  start: Date
+  current: boolean
+  change: (date?: Date) => void
 }) {
-  const start = monday(offset)
+  const end = addDays(start, 6)
   return (
     <div className="acWeekPicker">
-      <button className="btn" aria-label="Previous week" onClick={() => change(offset - 1)}>
+      <button
+        className="btn"
+        aria-label="Previous week"
+        onClick={() => change(moveCalendar('week', start, -1))}
+      >
         <ChevronLeft size={16} />
       </button>
       <strong>
-        {format(start, 'MMM d')} – {format(addDays(start, days - 1), 'MMM d, yyyy')}
+        {format(start, start.getFullYear() === end.getFullYear() ? 'MMM d' : 'MMM d, yyyy')} –{' '}
+        {format(end, 'MMM d, yyyy')}
       </strong>
-      <button className="btn" aria-label="Next week" onClick={() => change(offset + 1)}>
+      <button
+        className="btn"
+        aria-label="Next week"
+        onClick={() => change(moveCalendar('week', start, 1))}
+      >
         <ChevronRight size={16} />
       </button>
-      {offset !== 0 && (
-        <button className="acLink" onClick={() => change(0)}>
+      {!current && (
+        <button className="acLink" onClick={() => change()}>
           This week
         </button>
       )}
@@ -816,20 +824,17 @@ function CoursePage({
 
 export function Workload() {
   const { data, student, scope, navigate, save, busy } = useWorkspace()
-  const [offset, setOffset] = useState(() => {
-    const day = plannerDate(window.location.search)
-    return day ? differenceInCalendarWeeks(day, new Date(), { weekStartsOn: 1 }) : 0
-  })
-  function chooseWeek(next: number) {
-    setOffset(next)
-    const path = next ? '/workload?date=' + dayKey(monday(next)) : '/workload'
-    window.history.replaceState(window.history.state, '', path)
+  // Only the undated view follows the clock. Keep the local date across rerenders.
+  const [query, setQuery] = useState(() => window.location.search)
+  function chooseWeek(next?: Date) {
+    const search = workloadSearch(next)
+    setQuery(search)
+    window.history.replaceState(window.history.state, '', '/workload' + search)
   }
   const [editing, setEditing] = useState(false)
   if (!student) return <div className="panel acEmpty">Select a student to view their workload.</div>
-  const start = monday(offset),
-    end = addDays(start, 7)
-  const planner = offset ? plannerPath('week', start) : '/planner'
+  const today = new Date()
+  const { days, contains, current, planner, addBlock } = workloadWeek(query, today)
   const key = student.id + ':target',
     target = Number(data.preferences[key]) || 14
   const courses = data.courses.filter(
@@ -842,9 +847,8 @@ export function Workload() {
       student.courseIds.includes(p.courseId) &&
       (!p.taskId || assignedTasks.has(p.taskId)),
   )
-  const week = lessons.filter((p) => new Date(p.start) >= start && new Date(p.start) < end)
+  const week = lessons.filter((p) => contains(new Date(p.start)))
   const done = week.filter((p) => p.done)
-  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i))
   const blocks = week.filter((p) => includesCourse(scope, p.courseId))
   const completed = blocks.filter((p) => p.done)
   const weekDays = days.map((d) => {
@@ -852,18 +856,16 @@ export function Workload() {
     return { date: d, hours: hours(plans), logged: hours(plans.filter((p) => p.done)) }
   })
   const max = Math.max(1, ...weekDays.map((d) => d.hours))
-  const activeDays = new Set(lessons.filter((p) => p.done).map((p) => dayKey(new Date(p.start))))
-  let streak = 0
-  const latest = activeDays.has(dayKey(new Date())) ? new Date() : addDays(new Date(), -1)
-  while (activeDays.has(dayKey(addDays(latest, -streak)))) streak++
+  const streak = studyStreak(lessons, today)
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ')
   return (
     <div className="acPages">
       <div className="pageHead">
         <div>
           <h1>Study workload</h1>
           <p>
-            Each session counts in the week it starts. Completing a session logs study time. Mark
-            the task complete separately in the planner.
+            Each session counts in the week it starts in your time zone ({zone}). Completing a
+            session logs study time. Mark the task complete separately in the planner.
           </p>
         </div>
         <div className="actions">
@@ -871,14 +873,14 @@ export function Workload() {
           <button
             className="btn primary"
             disabled={!courses.length}
-            onClick={() => navigate(planner + (offset ? '&new=1' : '?new=1'))}
+            onClick={() => navigate(addBlock)}
           >
             <Plus size={17} />
             Add study block
           </button>
         </div>
       </div>
-      <WeekPicker offset={offset} change={chooseWeek} />
+      <WeekPicker start={days[0]} current={current} change={chooseWeek} />
       <section className="panel acBox">
         <div className="acSpread">
           <h2>Weekly goal · all courses</h2>
@@ -898,12 +900,17 @@ export function Workload() {
             Still planned<strong>{timeLabel(hours(week) - hours(done))}</strong>
           </span>
           <span>
-            Current streak<strong>{count(streak, 'day')}</strong>
+            Current streak<strong>{count(streak.days, 'day')}</strong>
           </span>
         </div>
         <div className="acTrack">
           <i style={{ width: Math.min(100, (hours(done) / target) * 100) + '%' }} />
         </div>
+        <p className="workloadHint">
+          Your streak counts consecutive days you marked a block complete, ending today or
+          yesterday.
+          {streak.legacy && ' Older blocks without a completion time use their scheduled date.'}
+        </p>
       </section>
       <div className="acGrid">
         <section className="panel acBox">
@@ -913,7 +920,7 @@ export function Workload() {
           </p>
           <div className="acBars">
             {weekDays.map((d) => (
-              <div key={dayKey(d.date)} className="acBarRow">
+              <div key={localDay(d.date)} className="acBarRow">
                 <span>{format(d.date, 'EEE')}</span>
                 <div className="acTrack">
                   <i style={{ width: (d.hours / max) * 100 + '%' }}>
@@ -927,9 +934,16 @@ export function Workload() {
             ))}
           </div>
         </section>
-        <section className="panel acBox">
+        <section className="panel acBox workloadBreakdown">
           <h2>Time by course</h2>
-          <p className="acNote">Completed / scheduled</p>
+          {courses.length ? (
+            <p className="acNote">Completed / scheduled</p>
+          ) : (
+            <p className="acEmpty">
+              No active courses. You can add study blocks once an instructor enrolls you in an
+              active course or restores an archived course.
+            </p>
+          )}
           {courses.map((c) => {
             const groups = blocks.filter((p) => p.courseId === c.id)
             return (
@@ -957,14 +971,12 @@ export function Workload() {
             onSubmit={async (e) => {
               e.preventDefault()
               const goal = String(new FormData(e.currentTarget).get('target'))
-              if (
-                await save((d) => {
-                  d.preferences[key] = goal
-                }, 'Study goal saved')
-              )
-                setEditing(false)
+              if (await saveWeeklyGoal(save, key, target, goal)) setEditing(false)
             }}
           >
+            <p className="workloadHint">
+              This goal applies to all courses and all weeks, including past weeks.
+            </p>
             <label className="field">
               Hours per week
               <select name="target" defaultValue={target}>

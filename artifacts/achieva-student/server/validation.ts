@@ -246,6 +246,7 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
   }
   for (const p of plans) {
     check(p.seriesId === undefined || identifier(p.seriesId), 'Invalid study series ID.')
+    check(p.completedAt === undefined || date(p.completedAt), 'Invalid study completion time.')
     check(
       p.courseId &&
         Number.isInteger(p.minutes) &&

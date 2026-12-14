@@ -28,11 +28,15 @@ import { includesCourse } from './course-scope'
 import { Modal, useWorkspace } from './workspace'
 import {
   calendarView,
+  localDay,
+  studyWeek,
   monthDays,
   moveCalendar,
   plannerDate,
   plannerPath,
   editorTime,
+  suggestedStart,
+  repeatedTimes,
   deadlineWarning,
   sessionDetails,
   sessionWhen,
@@ -70,7 +74,6 @@ import { checklistDefaults, dueWindows, taskOrders, taskResults } from './checkl
 import './planner.css'
 import './study-tools.css'
 
-const localDay = (date: Date) => localInput(date).slice(0, 10)
 const dayText = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const timeText = (date: Date) =>
   date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
@@ -196,16 +199,10 @@ function EditItem({ student, editor, close }: EditorProps) {
   const [title, setTitle] = useState(
     editor.item?.title ?? (editor.task ? ('Study for ' + editor.task.title).slice(0, 100) : ''),
   )
-  const [when, setWhen] = useState(() => {
-    if (editor.item) return localInput(new Date(plan?.start ?? reminder!.at))
-    const next = new Date(Math.ceil((Date.now() + 30 * 60000) / (15 * 60000)) * 15 * 60000)
-    if (editor.date && localDay(editor.date) !== localDay(new Date())) {
-      const selected = shift(editor.date, 0)
-      selected.setHours(10, 0)
-      return localInput(selected)
-    }
-    return localInput(next)
-  })
+  // Keep the suggested instant, including its offset, for the lifetime of this editor.
+  const [initialTime] = useState(() => originalTime ?? suggestedStart(editor.date).toISOString())
+  const [when, setWhen] = useState(() => localInput(new Date(initialTime)))
+  const [occurrence, setOccurrence] = useState<string>()
   const [minutes, setMinutes] = useState(String(plan?.minutes ?? 45))
   const [chosenLead, setLead] = useState<string>()
   const [repeat, setRepeat] = useState<'none' | 'daily' | 'weekly'>('none')
@@ -214,7 +211,8 @@ function EditItem({ student, editor, close }: EditorProps) {
   const [error, setError] = useState('')
   const noun = planMode ? 'study plan' : 'alert'
   const sid = student.id
-  const at = editorTime(when, originalTime)
+  const at = editorTime(when, occurrence ?? initialTime)
+  const repeated = repeatedTimes(at)
   const warning = task
     ? deadlineWarning(+at, planMode ? Number(minutes) : 0, Date.parse(task.due))
     : ''
@@ -481,6 +479,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                   required
                   onChange={(e) => {
                     setWhen(e.target.value)
+                    setOccurrence(undefined)
                     setError('')
                   }}
                 />
@@ -503,6 +502,24 @@ function EditItem({ student, editor, close }: EditorProps) {
                 </label>
               )}
             </div>
+            {repeated.length > 0 && (
+              <label className="field">
+                This time occurs twice. Choose which one to use.
+                <select
+                  value={at.toISOString()}
+                  onChange={(e) => {
+                    setOccurrence(e.target.value)
+                    setError('')
+                  }}
+                >
+                  {repeated.map((time, i) => (
+                    <option key={+time} value={time.toISOString()}>
+                      {i === 0 ? 'First' : 'Second'} · {sessionWhen(time.toISOString())}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {planMode && (
               <div className="session-presets" role="group" aria-label="Quick duration">
                 {[30, 45, 60, 90].map((n) => (
@@ -765,17 +782,13 @@ function PlanPage({ student }: { student: Student }) {
   const plans = studentPlans
     .filter((p) => code(p.courseId))
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
-  const weekStart = shift(day, -((day.getDay() + 6) % 7))
-  const days = Array.from({ length: 7 }, (_, i) => shift(weekStart, i))
+  const { days, contains } = studyWeek(day)
+  const weekStart = days[0]
   const calendar = mode === 'month' ? monthDays(day) : mode === 'day' ? [day] : days
   const selected = localDay(day)
   const today = localDay(new Date(now))
   const end = days[6]
-  const sessions = plans.filter(
-    (p) =>
-      localDay(new Date(p.start)) >= localDay(weekStart) &&
-      localDay(new Date(p.start)) <= localDay(end),
-  )
+  const sessions = plans.filter((p) => contains(new Date(p.start)))
   const total = sessions.reduce((n, p) => n + p.minutes, 0)
   const studied = sessions.filter((p) => p.done).reduce((n, p) => n + p.minutes, 0)
   const overdue = tasks.filter((t) => Date.parse(t.due) <= now && !marked.includes(t.id)).length

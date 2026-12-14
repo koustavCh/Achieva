@@ -446,6 +446,77 @@ test('bad grade, duplicate, date, enrollment, student and reminder updates canno
   assert.deepEqual(before, await call())
 })
 
+test('study streaks use server completion times across Student, preview and archive changes', async (t) => {
+  const { call, put, db, provider } = harness(t, true)
+  let now = Date.parse('2030-07-01T12:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  db.prepare("INSERT INTO profile_sessions VALUES (?, ?, 'student', 'st-01', ?)").run(
+    'a',
+    createHash('sha256').update(grant('student')).digest('hex'),
+    Date.parse('2040-01-01T00:00:00Z'),
+  )
+  const personal = () => call('GET', undefined, 'a', 200, '/api/state', 'student')
+  const data = fixture()
+  data.students.push({
+    ...data.students[0],
+    id: 'st-01',
+    demo: true,
+    email: 'sample@fixture.school',
+  })
+  const plan = {
+    id: 'future',
+    studentId: 'st-01',
+    courseId: 'c',
+    title: 'Review',
+    start: '2030-07-07T15:00:00.000Z',
+    minutes: 45,
+    done: false,
+  }
+  data.plans = [plan, { ...plan, id: 'peer', studentId: 'learner', done: true }]
+  const created = await put({ ...(await call()), data })
+  const peer = created.data.plans.find((p) => p.id === 'peer')
+  const save = async (record, status = 200) => {
+    const { version } = await personal()
+    const changes = { fields: { plans: [record] }, grades: [] }
+    return call('PUT', { version, changes }, 'a', status, '/api/state', 'student')
+  }
+  now += 86_400_000
+  await save({ ...plan, done: true, completedAt: 'invalid' }, 422)
+  const first = { ...plan, done: true, completedAt: new Date(now).toISOString() }
+  const result = await save({ ...plan, done: true, completedAt: plan.start })
+  assert.deepEqual(result.data.plans, [first])
+  assert.deepEqual(result.mail, [])
+
+  // An older client omits completedAt when rescheduling an already completed block.
+  now += 86_400_000
+  const moved = { ...plan, done: true, start: '2030-07-08T14:00:00.000Z' }
+  await save(moved)
+  let state = await call()
+  const mine = () => state.data.plans.find((p) => p.id === plan.id)
+  assert.deepEqual(mine(), { ...moved, completedAt: first.completedAt })
+  assert.deepEqual(state.data.plans.find((p) => p.id === 'peer'), peer)
+  mine().completedAt = moved.start
+  state.data.courses[0].archived = true
+  state = await put(state)
+  assert.deepEqual((await personal()).data.plans, [])
+  delete state.data.courses[0].archived
+  state = await put(state)
+  assert.deepEqual((await personal()).data.plans, [{ ...moved, completedAt: first.completedAt }])
+
+  const reopened = await save({ ...mine(), done: false })
+  assert.deepEqual(reopened.data.plans, [{ ...moved, done: false }])
+  state = await call()
+  assert.equal(mine().completedAt, undefined)
+  const changes = {
+    fields: { plans: [peer, { ...moved, completedAt: first.completedAt }] },
+    grades: [],
+  }
+  await call('PUT', { version: state.version, changes, preview: true })
+  const recompleted = { ...moved, completedAt: new Date(now).toISOString() }
+  assert.deepEqual((await personal()).data.plans, [recompleted])
+  assert.equal(provider.length, 0)
+})
+
 test('plans and alerts persist, completion and grades retire previews, roster deletion clears associated mail', async (t) => {
   const { call, put } = harness(t)
   let state = await call()

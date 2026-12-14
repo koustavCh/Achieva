@@ -1,6 +1,29 @@
 import { localInput, type Plan, type Reminder } from './types.ts'
 import { searchKey } from './student-identity.ts'
 
+export function suggestedStart(selected?: Date, now = new Date()) {
+  if (selected && localDay(selected) !== localDay(now)) {
+    const start = new Date(selected)
+    start.setHours(10, 0, 0, 0)
+    return start
+  }
+  const quarter = 15 * 60_000
+  return new Date(Math.ceil((+now + 2 * quarter) / quarter) * quarter)
+}
+
+// Recover the other occurrence of a repeated local minute. Use the actual
+// offset change (which can be half an hour) and preserve any saved seconds.
+export function repeatedTimes(at: Date) {
+  if (!Number.isFinite(+at)) return []
+  for (const delta of [-86_400_000, 86_400_000]) {
+    const offset = new Date(+at + delta).getTimezoneOffset() - at.getTimezoneOffset()
+    if (!offset) continue
+    const other = new Date(+at + offset * 60_000)
+    if (localInput(other) === localInput(at)) return offset > 0 ? [at, other] : [other, at]
+  }
+  return []
+}
+
 // The native datetime picker omits the UTC offset and seconds. Preserve the
 // original instant on unrelated edits, including the repeated hour in autumn.
 export function editorTime(input: string, saved?: string) {
@@ -77,6 +100,22 @@ export function sessionDetails(plans: Plan[], courses: Map<string, string>) {
       (refs.get(plan.id) ?? '')
     )
   }
+}
+
+export const localDay = (date: Date) => localInput(date).slice(0, 10)
+
+// Match the seven calendar dates shown in both views. In some time zones a
+// Monday starts at 01:00, so adding seven days to its first instant is unsafe.
+export function studyWeek(day: Date) {
+  const offset = (day.getDay() + 6) % 7
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const date = new Date(day)
+    date.setHours(12, 0, 0, 0)
+    date.setDate(day.getDate() - offset + i)
+    return date
+  })
+  const dates = new Set(days.map(localDay))
+  return { days, contains: (start: Date) => dates.has(localDay(start)) }
 }
 
 export function plannerDate(query: string) {

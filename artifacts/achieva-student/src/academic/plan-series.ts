@@ -79,6 +79,8 @@ export function saveSeries(
       start: start.toISOString(),
       done: prior?.done ?? false,
     }
+    if (prior?.done && prior.completedAt) plan.completedAt = prior.completedAt
+    else delete plan.completedAt
     const group = prior?.seriesId ?? seriesId
     if (group) plan.seriesId = group
     else delete plan.seriesId

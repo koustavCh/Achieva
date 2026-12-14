@@ -89,6 +89,8 @@ export function setPlanDone(d: Data, planId: string, done: boolean) {
   const plan = d.plans.find((p) => p.id === planId)
   if (!plan) return
   const reopened = plan.done && !done
+  if (!plan.done && done) plan.completedAt = new Date().toISOString()
+  if (!done) delete plan.completedAt
   plan.done = done
   const reminder = linkedReminder(d, plan)
   // Keep the time and title. Reopening restores the alert without creating a duplicate.

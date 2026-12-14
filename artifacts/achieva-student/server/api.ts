@@ -33,6 +33,21 @@ import {
 export type ApiEnv = Provider & ProfileEnv & InboxEnv
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+// Both profile paths use the server's save time. Edits, older clients and
+// unchanged legacy sessions must never replace the original completion date.
+function recordPlanCompletions(before: Data, after: Data, now: number) {
+  if (before.plans === after.plans) return
+  const prior = new Map(before.plans.map((plan) => [plan.id, plan]))
+  const stamp = new Date(now).toISOString()
+  for (const plan of after.plans) {
+    const old = prior.get(plan.id)
+    if (old === plan) continue
+    const recorded = old?.studentId === plan.studentId && old.done ? old.completedAt : stamp
+    if (plan.done && recorded) plan.completedAt = recorded
+    else delete plan.completedAt
+  }
+}
+
 // Risk and due notifications refer to a particular deadline. A read receipt
 // from an earlier schedule must not silence the revised deadline.
 function reopenRescheduledAlerts(before: Data, after: Data) {
@@ -191,6 +206,7 @@ export async function handleApi(
             throw new Problem('Only study record changes are allowed.', 403)
           const merged = applyStudentChanges(state.data, studentId, body.changes)
           validate(merged, state.data)
+          recordPlanCompletions(state.data, merged, now)
           reconcileRiskReads(state.data, merged, now, studentId)
           state.data = merged
           // A personal save cannot trigger delivery or change instructor settings.
@@ -213,6 +229,7 @@ export async function handleApi(
           body.data = applyChanges(state.data, body.changes)
         }
         validate(body.data, state.data)
+        recordPlanCompletions(state.data, body.data, now)
         rememberMailTitles(state.data, body.data)
         reopenRescheduledAlerts(state.data, body.data)
         reconcileRiskReads(state.data, body.data, now)
