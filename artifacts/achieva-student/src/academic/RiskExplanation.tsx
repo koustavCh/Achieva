@@ -31,6 +31,10 @@ export function RiskExplanation({ risk }: { risk: Risk }) {
   const rounded = Number(risk.probability.toFixed(4))
   const nearBoundary = [0.3, 0.6].find((limit) => risk.probability < limit && rounded >= limit)
   const f = risk.factors
+  // The model's adjusted value includes exactly one 80% prior. Recover the
+  // unrounded sum for display only. Never score from the numbers shown here.
+  const gradeTotal = Math.max(0, f.adjusted * (n + 1) - 80)
+  const scale = coefficients.drop / coefficients.shortfall
   const terms = [
     ['Starting log-odds', coefficients.intercept],
     ['Grade and trend', f.gradeTerm],
@@ -42,34 +46,63 @@ export function RiskExplanation({ risk }: { risk: Risk }) {
     <details className="sgMath">
       <summary>Show calculation</summary>
       <div>
-        <p>
-          <strong>1. Adjust the average.</strong> Add one assumed score of 80% to the {n} earlier{' '}
-          {n === 1 ? 'grade' : 'grades'}. Divide the total by {n + 1} to get {display(f.adjusted)}%.
-        </p>
-        <p>
-          <strong>2. Account for the trend.</strong>{' '}
-          {f.older ? (
-            <>
-              The older average minus the latest deadline average is {display(f.gap)} points. Limit
-              the difference to ±15, then multiply by {f.older}/{n + 1}. The adjusted change is{' '}
-              {display(f.decline)} points.
-            </>
-          ) : (
-            <>There are fewer than two graded deadlines, so the change is zero.</>
-          )}{' '}
-          Subtract {display(coefficients.drop / coefficients.shortfall)} times this change from the
-          adjusted average. The result
-          {f.bounded ? ' after applying the ' + f.floor + '–100% limit' : ''} is{' '}
-          {display(f.effective)}%.{' '}
-          {f.bounded &&
-            'Each earlier grade allows up to 10 points below 70%, with a maximum shortfall of 30 points.'}
-        </p>
-        <p>
-          <strong>3. Add the contributions.</strong> Multiply (70 − {display(f.effective)}) by{' '}
-          {display(coefficients.shortfall)} ÷ 10 for the grade and trend contribution. Multiply the
-          open task count ({f.load}) by {display(coefficients.load)} for the workload contribution.
-          Add both to the starting value and task type adjustment.
-        </p>
+        <section>
+          <h4>1. Adjust the course average</h4>
+          <p>
+            {n ? (
+              <>
+                {n === 1
+                  ? 'One course grade is eligible.'
+                  : 'All ' + n + ' eligible course grades count equally.'}{' '}
+                Add one assumed score of 80% to the sum of the percentages.
+              </>
+            ) : (
+              <>With no eligible course grades, the model starts from the assumed 80%.</>
+            )}
+          </p>
+          <p className="sgEquation">
+            ({display(gradeTotal)} + 80) ÷ {n + 1} ≈ {display(f.adjusted)}%
+          </p>
+        </section>
+        <section>
+          <h4>2. Account for recent grades</h4>
+          <p>
+            {f.older ? (
+              <>
+                The older average minus the average at the latest graded deadline is{' '}
+                {display(f.gap)} percentage points. Limit the gap to ±15, then multiply by {f.older}
+                /{n + 1}. This gives {display(f.decline)} points. A positive gap raises risk and a
+                negative gap lowers it, subject to the limits below.
+              </>
+            ) : (
+              <>Fewer than two different graded deadlines are available, so the change is zero.</>
+            )}
+          </p>
+          <p className="sgEquation">
+            {display(f.adjusted)} − {display(scale)} × ({display(f.decline)}) ≈{' '}
+            {display(f.adjusted - scale * f.decline)}%
+          </p>
+          <p>
+            Use a floor of {f.floor}% and a ceiling of 100%. The floor starts at 70% and drops 10
+            points per eligible grade, down to 40%.{' '}
+            {f.bounded ? 'After applying the limit, the' : 'The'} effective score is{' '}
+            <strong>{display(f.effective)}%</strong>.
+          </p>
+        </section>
+        <section>
+          <h4>3. Add the effects on log-odds</h4>
+          <p>
+            Positive terms raise the probability and negative terms lower it. The grade term
+            measures the distance from 70%. Workload counts up to three other open tasks due within
+            72 hours before or after this task, across active courses. Task type is measured
+            relative to a quiz.
+          </p>
+          <p className="sgEquation">
+            Grade = (70 − {display(f.effective)}) × {display(coefficients.shortfall)} ÷ 10
+            <br />
+            Workload = {f.load} × {display(coefficients.load)}
+          </p>
+        </section>
         <dl>
           {terms.map(([label, amount]) => (
             <div key={label}>
@@ -78,12 +111,21 @@ export function RiskExplanation({ risk }: { risk: Risk }) {
             </div>
           ))}
         </dl>
-        <p>
-          <strong>4. Convert to a probability.</strong> The logistic formula 1 ÷ (1 + e<sup>−z</sup>
-          ) gives{' '}
-          {nearBoundary ? 'just under ' + nearBoundary : 'about ' + display(risk.probability)}. That
-          puts this task in the <strong>{risk.level}</strong> band.
-        </p>
+        <section>
+          <h4>4. Convert log-odds to probability</h4>
+          <p>Use the total above as z in the logistic formula.</p>
+          <p className="sgEquation">
+            p = 1 ÷ (1 + e<sup>−z</sup>)<br />= 1 ÷ (1 + e<sup>{display(-f.logit)}</sup>) ≈{' '}
+            {display(risk.probability)}
+          </p>
+          <p>
+            {nearBoundary && <>The unrounded value is just below {nearBoundary}. </>}
+            The estimated chance of scoring below 70% is{' '}
+            <strong>{riskPercent(risk.probability)}</strong>. This falls in the{' '}
+            <strong>{risk.level}</strong> band.
+          </p>
+          <p className="sgFine">Low is below 30%. Moderate starts at 30% and High starts at 60%.</p>
+        </section>
         <p className="sgFine">
           Model {modelVersion} · The steps show rounded numbers. Risk levels use the full
           probability.

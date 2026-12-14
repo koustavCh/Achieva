@@ -13,11 +13,13 @@ export function Modal({
   children,
   onClose,
   wide = false,
+  refreshSafe = false,
 }: {
   title: string
   children: ReactNode
   onClose: () => void
   wide?: boolean
+  refreshSafe?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const label = useId()
@@ -40,6 +42,7 @@ export function Modal({
     <dialog
       aria-labelledby={label}
       aria-busy={busy}
+      data-refresh-safe={refreshSafe ? '' : undefined}
       ref={dialog}
       className={'acModal' + (wide ? ' wideModal' : '')}
       onCancel={(e) => {

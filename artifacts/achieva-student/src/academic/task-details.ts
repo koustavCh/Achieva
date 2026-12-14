@@ -28,17 +28,23 @@ function matchingTitles(task: Task, tasks: readonly Task[]) {
 }
 
 export function taskQualifier(task: Task, tasks: readonly Task[], prefix = ' · ') {
-  return matchingTitles(task, tasks).length > 1 ? prefix + taskDescription(task, tasks) : ''
+  return task.displayRef || matchingTitles(task, tasks).length > 1
+    ? prefix + taskDescription(task, tasks)
+    : ''
+}
+
+export function taskDeadline(task: Task) {
+  return deadlineFormat.format(new Date(task.due))
 }
 
 export function taskDescription(task: Task, tasks: readonly Task[] = []) {
-  const deadline = deadlineFormat.format(new Date(task.due))
+  const deadline = taskDeadline(task)
   const detail = deadline + ' · ' + task.maxPoints + (task.maxPoints === 1 ? ' pt' : ' pts')
   return detail + taskReference(task, tasks)
 }
 
 // Use the same reference in the browser and Worker, even in different time zones.
-function referenceCode(task: Task, tasks: readonly Task[]) {
+function deriveReference(task: Task, tasks: readonly Task[]) {
   // Equal minutes can also display identically when a clock turns back.
   // Cover half-hour through two-hour changes independent of the viewer's zone.
   const minute = Math.floor(Date.parse(task.due) / 60000)
@@ -57,6 +63,21 @@ function referenceCode(task: Task, tasks: readonly Task[]) {
   return task.id.slice(-length)
 }
 
+// A learner who joined late can see just one of two otherwise identical tasks.
+// Keep the same public suffix as Gradebook and mail, using only the visible
+// task's own ID. Never project a hidden task, its ID or a count of other tasks.
+export function studentTaskLabel(task: Task, all: readonly Task[], visible: readonly Task[]): Task {
+  if (matchingTitles(task, all).length === matchingTitles(task, visible).length) return task
+  const displayRef = deriveReference(task, all)
+  return displayRef && displayRef !== deriveReference(task, visible)
+    ? { ...task, displayRef }
+    : task
+}
+
+function referenceCode(task: Task, tasks: readonly Task[]) {
+  return task.displayRef ?? deriveReference(task, tasks)
+}
+
 function taskReference(task: Task, tasks: readonly Task[]) {
   const code = referenceCode(task, tasks)
   return code ? ' · Ref ' + code : ''
@@ -71,7 +92,7 @@ export function matchesTaskReference(task: Task, tasks: readonly Task[], needle:
 }
 
 export function reminderDetail(task: Task, tasks: readonly Task[]) {
-  if (matchingTitles(task, tasks).length < 2) return ''
+  if (!task.displayRef && matchingTitles(task, tasks).length < 2) return ''
   return (
     ' · ' + task.maxPoints + (task.maxPoints === 1 ? ' pt' : ' pts') + taskReference(task, tasks)
   )

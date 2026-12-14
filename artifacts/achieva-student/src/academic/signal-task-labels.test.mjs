@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { signalTaskLabels } from './signal-task-labels.ts'
 import { taskDescription } from './task-details.ts'
 import { dateLabel } from './types.ts'
+import { searchTask, searchResults } from './workspace-navigation.ts'
 
 const course = { id: 'bio', code: 'BIO 115', section: '01' }
 const quiz = {
@@ -49,4 +50,18 @@ test('course and section distinguish the same task title across classes', () => 
     [' · BIO 115 · Section 01', ' · BIO 115 · Section 02', ' · CHEM 101'],
   )
   for (const task of tasks) assert.equal(label(task).due, dateLabel(task.due))
+})
+
+test('risk labels include years and support local date, course and title searches', () => {
+  const earlier = { ...quiz, id: 'other', title: 'Cell transport', due: '2025-12-14T14:00:00Z' }
+  const tasks = [quiz, earlier]
+  const label = signalTaskLabels(tasks, [course], true)
+  assert.match(label(quiz).due, /2026/)
+  assert.match(label(earlier).due, /2025/)
+  const rows = tasks.map((t) => searchTask(t, tasks, course.code))
+  for (const query of [label(quiz).due, '2026-12-14', 'BIO 2026 signaling']) {
+    assert.deepEqual(searchResults(rows, query, 10).shown, [rows[0]])
+  }
+  assert.equal(searchResults(rows, 'Dec 1', 10).total, 0)
+  assert.equal(searchResults(rows, 'Dec 14', 10).total, 2)
 })

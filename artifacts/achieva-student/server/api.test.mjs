@@ -24,6 +24,7 @@ const { deliveryCounts, retryExpired, deliveryExclusion } =
   await import('../src/academic/mail-policy.ts')
 const { previewsMatch, readUpdatedPreviews } = await import('../src/academic/workspace-clock.ts')
 const { alertsFor } = await import('../src/academic/plan-actions.ts')
+const { riskSnapshot } = await import('../src/academic/risk-reads.ts')
 hooks.deregister()
 
 // Give each owner a separate valid sample grant. Profile creation and
@@ -629,6 +630,144 @@ for (const initialStatus of ['sent', 'failed']) {
     assert.deepEqual(storedMail(), [])
   })
 }
+
+test('a returning High alert wakes once after grade changes without re-sending email', async (t) => {
+  const { call, put, provider } = harness(t, true)
+  let now = Date.parse('2030-01-01T00:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const d = fixture()
+  d.emailEnabled = d.students[0].emailOptIn = true
+  const key = 'risk:learner:new'
+  const due = 'due:learner:new'
+  d.dismissed = [due, key]
+  d.riskReadAt = { [key]: 1e15 }
+  let state = await put({ ...(await call()), data: d })
+  const item = () => alertsFor(state.data, 'learner', calculateRisks(state.data), now)[0]
+  assert.equal(item().read, true)
+  assert.deepEqual(state.data.riskReadAt, { [key]: now })
+  const first = now
+  now += 1000
+  state.data.grades[0].points = 3
+  state = await put(state)
+  assert.equal(item().read, true)
+  assert.deepEqual(state.data.riskReadAt, { [key]: first })
+  state.data.grades[0].points = 10
+  state = await put(state)
+  assert.equal(item(), undefined)
+  assert.deepEqual(state.data.dismissed, [due])
+  state.data.grades[0].points = 3
+  state = await put(state)
+  assert.equal(item().read, false)
+  assert.equal(state.data.riskReadAt, undefined)
+  state.data.dismissed.push(key)
+  state = await put(state)
+  assert.equal(item().read, true)
+  assert.deepEqual(state.data.riskReadAt, { [key]: now })
+  state.data.grades.push({ studentId: 'learner', taskId: 'new', points: 0 })
+  state = await put(state)
+  state.data.grades.pop()
+  state = await put(state)
+  assert.equal(item().read, false)
+  assert.deepEqual(state.data.dismissed, [due])
+  assert.equal(provider.length, 1)
+  assert.equal(state.mail[0].status, 'sent')
+})
+
+test('student completion and reopening affect only the matching risk and preserve peers', async (t) => {
+  const { call, put, db, provider } = harness(t, true)
+  const data = reviewedMailFixture()
+  Object.assign(data.students[0], { id: 'st-01', demo: true, emailOptIn: false })
+  for (const grade of data.grades) if (grade.studentId === 'learner') grade.studentId = 'st-01'
+  db.prepare("INSERT INTO profile_sessions VALUES (?, ?, 'student', 'st-01', ?)").run(
+    'a',
+    createHash('sha256').update(grant('student')).digest('hex'),
+    Date.parse('2040-01-01T00:00:00Z'),
+  )
+  const key = 'risk:st-01:new'
+  const peer = 'risk:peer:new'
+  const due = 'due:st-01:new'
+  const other = 'risk:st-01:new-b'
+  data.dismissed = [peer]
+  const initial = await put({ ...(await call()), data })
+  let state = await call('GET', undefined, 'a', 200, '/api/state', 'student')
+  const edit = async (fields, status = 200) => {
+    const changes = { fields, grades: [] }
+    const result = await call('PUT', { version: state.version, changes }, 'a', status, '/api/state', 'student')
+    if (status === 200) state = result
+  }
+  assert.equal(state.data.riskReadAt, undefined)
+  await edit({ riskReadAt: { [peer]: Date.now() } }, 403)
+  await edit({ dismissed: [peer] }, 403)
+  await edit({ dismissed: [due, key, other] })
+  assert.deepEqual(Object.keys(state.data.riskReadAt), [key, other])
+  await edit({ completed: { 'st-01': ['new'] } })
+  assert.deepEqual(state.data.dismissed, [due, other])
+  await edit({ completed: { 'st-01': [] } })
+  const items = alertsFor(state.data, 'st-01', calculateRisks(state.data), Date.now())
+  assert.equal(items.find((a) => a.id === key).read, false)
+  assert.equal(items.find((a) => a.id === other).read, true)
+  assert.deepEqual(state.mail, [])
+  const owner = await call()
+  assert.deepEqual(owner.data.dismissed, [peer, due, other])
+  assert.equal(owner.data.riskReadAt[peer], initial.data.riskReadAt[peer])
+  assert.equal(provider.length, 0)
+})
+
+test('clock-only High reentry wakes an idle tab and can be marked read again', async (t) => {
+  const { call, put, provider } = harness(t)
+  const first = Date.parse('2030-01-01T00:00:00Z')
+  let now = first
+  t.mock.method(Date, 'now', () => now)
+  const d = fixture()
+  const key = 'risk:learner:new'
+  d.dismissed = [key]
+  d.grades[0].points = 5
+  for (const [id, offset, points] of [['dip', 1000, 10], ['rise', 2000, 2], ['still', 3000, 2]]) {
+    d.tasks.push({ ...d.tasks[0], id, due: new Date(first + offset).toISOString() })
+    d.grades.push({ ...d.grades[0], taskId: id, points })
+  }
+  const saved = await put({ ...(await call()), data: d })
+  const tab = () => {
+    const { data, risks } = riskSnapshot(saved.data, now)
+    return alertsFor(data, 'learner', risks, now)[0]
+  }
+  assert.equal(tab().read, true)
+  now = first + 1000
+  assert.equal(tab(), undefined)
+  assert.deepEqual((await call()).data.dismissed, [])
+  now = first + 2000
+  assert.equal(tab().read, false)
+  let current = await call()
+  assert.equal(current.version, saved.version)
+  assert.deepEqual(current.data.dismissed, [])
+  assert.deepEqual(saved.data.dismissed, [key])
+  current.data.dismissed.push(key)
+  current = await put(current)
+  assert.deepEqual(current.data.riskReadAt, { [key]: now })
+  now = first + 3000
+  assert.deepEqual((await call()).data.dismissed, [key])
+  assert.equal(provider.length, 0)
+})
+
+test('legacy High reads survive unrelated edits until eligibility actually changes', async (t) => {
+  const { call, put, db } = harness(t)
+  const d = fixture()
+  d.dismissed = ['risk:learner:new']
+  const saved = await put({ ...(await call()), data: d })
+  delete saved.data.riskReadAt
+  db.prepare('UPDATE workspaces SET payload = ? WHERE owner_id = ?').run(
+    JSON.stringify(saved.data),
+    'a',
+  )
+  const current = await call()
+  assert.deepEqual(current.data.dismissed, d.dismissed)
+  current.data.preferences['learner:target'] = '10'
+  const updated = await put(current)
+  assert.deepEqual(updated.data.dismissed, d.dismissed)
+  assert.ok(updated.data.riskReadAt[d.dismissed[0]])
+  updated.data.grades[0].points = 10
+  assert.deepEqual((await put(updated)).data.dismissed, [])
+})
 
 for (const kind of ['risk', 'due']) {
   test(`a changed deadline reopens only that task’s ${kind} alert`, async (t) => {

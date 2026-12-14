@@ -1,3 +1,4 @@
+import { urgencyRank } from './signal-deadline.ts'
 import type { Course, Risk, Student, Task } from './types.ts'
 
 export const signalFields = {
@@ -21,9 +22,10 @@ export const signalPresets = {
   'Lowest risk': { field: 'risk', direction: 'asc' },
   'Latest due': { field: 'due', direction: 'desc' },
 } as const
-export type SignalOrder = keyof typeof signalPresets | SignalLevel[]
+export type SignalOrder = keyof typeof signalPresets | 'Deadline urgency' | SignalLevel[]
 
 export function parseSignalOrder(input: unknown, personal = false): SignalOrder {
+  if (personal && input === 'Deadline urgency') return input
   if (typeof input === 'string' && Object.hasOwn(signalPresets, input))
     return input as keyof typeof signalPresets
   const fields = signalFieldKeys(personal)
@@ -57,8 +59,11 @@ export function sortSignals<T extends Row>(
   rows: readonly T[],
   order: SignalOrder,
   openFirst: boolean,
+  now = Date.now(),
 ): T[] {
-  const levels = Array.isArray(order) ? order : [signalPresets[order]]
+  const urgent = order === 'Deadline urgency'
+  const levels = Array.isArray(order) ? order : [signalPresets[urgent ? 'Highest risk' : order]]
+  const rank = (r: Row) => urgencyRank(Date.parse(r.task.due), r.state === 'Open', now)
   const priorities = [...levels]
   for (const level of [
     signalPresets['Highest risk'],
@@ -68,7 +73,10 @@ export function sortSignals<T extends Row>(
     if (!levels.some(({ field }) => field === level.field)) priorities.push(level)
   }
   return [...rows].sort((a, b) => {
-    if (openFirst) {
+    if (urgent) {
+      const difference = rank(a) - rank(b)
+      if (difference) return difference
+    } else if (openFirst) {
       const group = Number(b.state === 'Open') - Number(a.state === 'Open')
       if (group) return group
     }

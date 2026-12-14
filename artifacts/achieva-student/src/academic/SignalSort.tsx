@@ -46,7 +46,12 @@ export function SignalSort({
         title={summary}
         onChange={(e) => {
           const key = e.target.value
-          if (key === 'advanced') setDraft(custom ? value : [signalPresets[value]])
+          if (key === 'advanced')
+            setDraft(
+              custom
+                ? value
+                : [signalPresets[value === 'Deadline urgency' ? 'Highest risk' : value]],
+            )
           else if (key === 'reset') commit('Highest risk')
           else if (key !== 'current') commit(parseSignalOrder(key, personal))
         }}
@@ -56,6 +61,7 @@ export function SignalSort({
             {key}
           </option>
         ))}
+        {personal && <option value="Deadline urgency">Deadline urgency</option>}
         {custom && (
           <option value="current" disabled>
             Custom order

@@ -1,5 +1,6 @@
 import { includesCourse, type CourseScope } from './course-scope.ts'
 import { kinds, type Risk, type Kind } from './types.ts'
+import { readDeadline } from './signal-deadline.ts'
 import { parseSignalOrder } from './signal-sort.ts'
 
 export const riskLevels = ['High', 'Moderate', 'Low'] as const
@@ -19,9 +20,11 @@ export function readSignalList(params: URLSearchParams, saved: unknown, viewer: 
   const record = (saved && typeof saved === 'object' ? saved : {}) as Record<string, unknown>
   const s = record.viewer === viewer ? record : {}
   const personal = viewer.startsWith('student-')
+  const status = choices(s.status, taskStates, params.has('task') ? [] : ['Open'])
   return {
     level: riskLevels.filter((l) => params.getAll('level').includes(l)),
-    status: choices(s.status, taskStates, params.has('task') ? [] : ['Open']),
+    status,
+    deadline: readDeadline(personal && (!status.length || status.includes('Open')) && s.deadline),
     kind: choices(s.kind, kinds),
     students:
       personal || params.has('student') || !Array.isArray(s.students)

@@ -178,6 +178,17 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
     )
   }
   for (const t of tasks) {
+    // The server derives reference suffixes only for restricted reads.
+    // A workspace write always has a prior snapshot without these fields.
+    if (Object.hasOwn(t, 'displayRef'))
+      check(
+        Array.isArray(data.studyPeers) &&
+          typeof t.displayRef === 'string' &&
+          t.displayRef.length >= Math.min(6, t.id.length) &&
+          t.id.endsWith(t.displayRef) &&
+          (!previous || previous.tasks.some((p) => p.id === t.id && p.displayRef === t.displayRef)),
+        'Task references are read-only.',
+      )
     check(
       courseById.has(t.courseId) && kinds.includes(t.kind) && text(t.title) && date(t.due),
       'Check the task title, course, type and date.',

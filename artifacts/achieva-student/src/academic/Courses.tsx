@@ -484,7 +484,11 @@ function CoursePage({
     )
   }
   const open = (path: string) => {
-    if (detailScope.ids.length <= 1) setCourseId(course.id)
+    if (learner && path.startsWith('/risk')) {
+      // The focus chip is temporary. Removing it should restore the student's
+      // original selection, rather than leave an identical course filter behind.
+      if (!includesCourse(scope, course.id)) setCourseId('all')
+    } else if (detailScope.ids.length <= 1) setCourseId(course.id)
     // Preserve the target even if Back restores the link with a different shared filter.
     if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
       navigate(

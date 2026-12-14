@@ -76,6 +76,14 @@ Choose **Advanced sorting** from the student sort menu to add, reorder or remove
 - Back and refresh preserve the viewer’s search, selections, sort and expanded results. The return from Details also restores scroll position. Unavailable links require an explicit choice. **Clear risk filters** returns to open work with the same course selection. **Reset all courses** changes the shared selection.
 - Details links to the exact Gradebook entry for instructors and to study planning for students with open work. Repeated tasks show extra identifiers where needed. Graded tasks show a current estimate alongside the estimate saved at first grade entry, where available.
 
+### Student Risk signals
+
+- Search by task name, type, course, visible reference or local deadline. Dates include the year. Both a displayed date and a date like `2026-12-14` work. A late enrollee sees the same short reference as the instructor for an otherwise identical assignment, without seeing the other assignment.
+- **Deadline** filters open tasks. Past due includes the deadline itself. Due today runs from now until local midnight. The next 24 hours, 48 hours and 7 days are rolling windows, including the upper boundary. Beyond 7 days starts after 168 hours. If the status selection excludes open tasks, the deadline filter clears.
+- **Deadline urgency** sorts open work into distinct groups in the order above, without a separate calendar-day group. Within each group, higher probabilities come first, followed by earlier deadlines for ties. Completed and graded work comes last. Filtering and sorting never change the regression inputs or send email.
+- Opening Risk signals from a student course uses a temporary focus. Removing it returns to the shared course selection. **Reset all courses** removes both course restrictions.
+- A read-only task dialog can refresh when an instructor posts a grade. Unsaved editor drafts remain protected. Marking a High alert read applies to that uninterrupted period of High risk. If it drops and returns, or the task closes and reopens at High risk, the alert can appear unread again. This does not reset an email receipt. Older untimed reads are preserved and gain a baseline at the next applicable save.
+
 ## Email delivery
 
 **Emails → Risk reminders** starts in Preview mode. It lists one study reminder per student and task. **View** shows the message and, for pending reminders, an instructor-only explanation of the current estimate. **How reminders work** explains the rules.

@@ -1,5 +1,5 @@
 import { searchKey } from './student-identity.ts'
-import { taskQualifier } from './task-details.ts'
+import { taskDeadline, taskQualifier } from './task-details.ts'
 import { dateLabel, type Course, type Task } from './types.ts'
 
 function duplicates(keys: string[]) {
@@ -29,7 +29,11 @@ export function courseLabels(courses: readonly Course[]) {
 
 // Use the full workspace so narrowing a list never removes a distinguishing label.
 // Format once per displayed task, even when many students share it.
-export function signalTaskLabels(tasks: readonly Task[], courses: readonly Course[]) {
+export function signalTaskLabels(
+  tasks: readonly Task[],
+  courses: readonly Course[],
+  includeYear = false,
+) {
   const titles = duplicates(tasks.map((t) => searchKey(t.title)))
   const codes = courseLabels(courses)
   const labels = new Map<string, { due: string; course: string; qualifier: string }>()
@@ -38,10 +42,10 @@ export function signalTaskLabels(tasks: readonly Task[], courses: readonly Cours
     if (saved) return saved
     const course = codes.get(task.courseId) ?? task.courseId
     const detail = taskQualifier(task, tasks, '')
-    const repeated = titles.has(searchKey(task.title))
+    const repeated = !!detail || titles.has(searchKey(task.title))
     const label = {
       course,
-      due: detail || dateLabel(task.due),
+      due: detail || (includeYear ? taskDeadline(task) : dateLabel(task.due)),
       qualifier: repeated ? ' · ' + course + (detail ? ' · ' + detail : '') : '',
     }
     labels.set(task.id, label)

@@ -53,7 +53,7 @@ import {
   unrestricted,
   type CourseScope,
 } from './academic/course-scope'
-import { calculateRisks } from './academic/risk'
+import { riskSnapshot } from './academic/risk-reads'
 import { nextWorkspaceTick, previewsMatch, readUpdatedPreviews } from './academic/workspace-clock'
 import { Students, Gradebook } from './academic/Instructor'
 import { Planner, Alerts, unreadAlerts } from './academic/Planner'
@@ -632,11 +632,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const [clock, tick] = useState(Date.now)
-  const activeData = useMemo(() => state && activeWorkspace(state.data), [state?.data])
-  const risks = useMemo(
-    () => (state ? calculateRisks(state.data, clock) : []),
+  const { data: currentData, risks } = useMemo(
+    () => (state ? riskSnapshot(state.data, clock) : { data: undefined, risks: [] }),
     [state?.data, clock],
   )
+  const activeData = useMemo(() => currentData && activeWorkspace(currentData), [currentData])
   const previewWarning = useRef(false)
   const version = state?.version
   const profile = state?.profile
@@ -646,7 +646,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       token,
       profile,
       version,
-      editing: () => lock.current || !!document.querySelector('dialog[open]'),
+      // Read-only risk panels can follow a posted grade. Never replace an editor's draft.
+      editing: () => lock.current || !!document.querySelector('dialog[open]:not([data-refresh-safe])'),
       apply: (fresh) => {
         // Never merge stale data into a locally saved version. Keeping the
         // shell mounted also retains filters, inbox selection and drafts.
@@ -678,7 +679,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     }
     const controller = new AbortController()
     const { signal } = controller
-    void readUpdatedPreviews(state, risks, signal, token)
+    void readUpdatedPreviews({ ...state, data: currentData! }, risks, signal, token)
       .then((mail) => {
         if (signal.aborted || lock.current) return
         // Never replace an editor's data, or apply the response to a newer save.
@@ -849,7 +850,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     setBusy(true)
     document.querySelectorAll('.dialogError').forEach((el) => (el.textContent = ''))
     try {
-      const data = structuredClone(state.data)
+      const before = currentData ?? state.data
+      const data = structuredClone(before)
       update?.(data)
       const res = await fetch(selection ? '/api/send' : retry ? '/api/retry' : '/api/state', {
         method: retry || selection ? 'POST' : 'PUT',
@@ -861,7 +863,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             ? { selection }
             : retry
               ? { id: retry }
-              : { changes: workspaceUpdate(state.data, data) }),
+              : { changes: workspaceUpdate(before, data) }),
         }),
       })
       if (res.status === 401) {

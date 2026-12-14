@@ -722,3 +722,79 @@
   padding-top: 0.5rem;
   font-weight: 650;
 }
+
+.sgRiskFilters .sgDeadline {
+  flex: 1 1 10.6rem;
+  width: 100%;
+}
+.sgRiskFilters .sgDeadline:disabled {
+  color: var(--muted);
+  background-color: #f6f8fb;
+  cursor: default;
+}
+.sgTiming {
+  margin: 0 1.35rem 1rem;
+  font-size: 0.87rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.sgDue .sgLate,
+.sgDue .sgWindow {
+  display: block;
+  margin-top: 0.25rem;
+  font-weight: 550;
+  color: #475569;
+}
+.sgDue .sgLate {
+  color: #a5441a;
+}
+
+.sgTaskContext p + p {
+  margin-top: 0.25rem;
+}
+.sgEstimate {
+  background: #f7f9ff;
+}
+.sgDetail .sgFactors {
+  list-style: none;
+  padding: 0;
+}
+.sgFactors li {
+  display: grid;
+  gap: 0.25rem 1rem;
+  grid-template-columns: 8.4rem minmax(0, 1fr);
+}
+.sgFactors strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.sgDetail .sgFactors li + li {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+}
+.sgMath h4 {
+  font-size: 0.98rem;
+  font-weight: 650;
+  margin: 0 0 0.25rem;
+}
+.sgMath section {
+  min-width: 0;
+}
+.sgMath .sgEquation {
+  background: #ecf0fa;
+  border-radius: 8px;
+  color: #23375e;
+  padding: 0.55rem 0.75rem;
+  margin: 0.55rem 0;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+}
+.sgMath .sgFine {
+  margin-top: 0.4rem;
+}
+@media (max-width: 540px) {
+  .sgFactors li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

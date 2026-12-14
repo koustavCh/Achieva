@@ -1,4 +1,5 @@
 import { isAssigned, type Data, type Plan, type Reminder } from '../src/academic/types'
+import { studentTaskLabel } from '../src/academic/task-details'
 import { applyChanges } from './changes'
 import { object, Problem } from './validation'
 
@@ -42,6 +43,7 @@ export function studentData(data: Data, studentId: string): Data {
     data,
     studentId,
   )
+  const reads = Object.entries(data.riskReadAt ?? {}).filter(([key]) => alerts.has(key))
   // The sample Study circles screen needs shared group labels and counts.
   // Never return directory records, real classmates or private contact details.
   const studyPeers = data.students.flatMap((s) => {
@@ -69,12 +71,15 @@ export function studentData(data: Data, studentId: string): Data {
       },
     ],
     courses,
-    tasks,
+    tasks: tasks.map((task) =>
+      student.enrolledAt?.[task.courseId] ? studentTaskLabel(task, data.tasks, tasks) : task,
+    ),
     grades: data.grades.filter((g) => g.studentId === studentId && taskIds.has(g.taskId)),
     plans: data.plans.filter(own),
     reminders: data.reminders.filter(own),
     completed: { [studentId]: (data.completed[studentId] ?? []).filter((id) => taskIds.has(id)) },
     dismissed: data.dismissed.filter((key) => alerts.has(key)),
+    ...(reads.length ? { riskReadAt: Object.fromEntries(reads) } : {}),
     preferences: Object.fromEntries(
       Object.entries(data.preferences).filter(([key]) => prefs.has(key)),
     ),

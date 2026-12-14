@@ -8,7 +8,7 @@ export function nextWorkspaceTick(tasks: Task[], now: number, mail: Mail[] = [])
   let next = Math.min(now + 60_000, new Date(now).setHours(24, 0, 0, 0))
   for (const task of tasks) {
     const due = Date.parse(task.due)
-    for (const at of [due - 7 * 86_400_000, due - 48 * 3_600_000, due]) {
+    for (const at of [due - 7 * 86_400_000, due - 48 * 3_600_000, due - 24 * 3_600_000, due]) {
       if (at > now && at < next) next = at
     }
   }

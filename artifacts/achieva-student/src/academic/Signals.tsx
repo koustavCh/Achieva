@@ -34,6 +34,14 @@ import {
 import { MODEL_INFO, riskPercent } from './risk'
 import { earned, RiskExplanation, SavedEstimate } from './RiskExplanation'
 import { taskQualifier } from './task-details'
+import { searchTask, taskTerms } from './workspace-navigation'
+import {
+  deadlineOptions,
+  matchesDeadline,
+  readDeadline,
+  urgencyLabels,
+  urgencyRank,
+} from './signal-deadline'
 import { signalTaskLabels } from './signal-task-labels'
 import { signalId, signalLink } from './signal-link'
 import { CourseFilter } from './CourseFilter'
@@ -81,10 +89,12 @@ function useListLimit(...filters: (string | null)[]) {
 function SearchBox({
   value,
   label,
+  placeholder,
   change,
 }: {
   value: string
   label: string
+  placeholder?: string
   change: (next: string) => void
 }) {
   return (
@@ -93,7 +103,7 @@ function SearchBox({
       <input
         type="search"
         aria-label={label}
-        placeholder={label}
+        placeholder={placeholder ?? label}
         value={value}
         onChange={(e) => change(e.target.value)}
       />
@@ -147,7 +157,7 @@ export function Signals() {
   const isStudent = view === 'student'
   const personLabel = (s: Student) => (isStudent ? s.name : studentLabel(s, data.students))
   const taskLabel = useMemo(
-    () => signalTaskLabels(data.tasks, data.courses),
+    () => signalTaskLabels(data.tasks, data.courses, true),
     [data.tasks, data.courses],
   )
   const params = new URLSearchParams(window.location.search)
@@ -168,6 +178,9 @@ export function Signals() {
     scope,
   ).outside
   const [status, setStatus] = useState(initial.status)
+  const [deadline, setDeadline] = useState(initial.deadline)
+  const includesOpen = !status.length || status.includes('Open')
+  const now = Date.now()
   const [kind, setKind] = useState(initial.kind)
   const [query, setQuery] = useState(initial.query)
   const [sort, setSort] = useState(initial.sort)
@@ -179,6 +192,7 @@ export function Signals() {
     students,
     kind,
     status,
+    deadline,
     level,
     taskId,
     studentId,
@@ -217,6 +231,7 @@ export function Signals() {
       students,
       kind,
       status,
+      deadline,
       sort,
       openFirst,
       limit: visible,
@@ -231,6 +246,7 @@ export function Signals() {
     students,
     kind,
     status,
+    deadline,
     sort,
     openFirst,
     visible,
@@ -266,17 +282,20 @@ export function Signals() {
         : data.completed[who.id]?.includes(task.id)
           ? 'Completed'
           : 'Open'
-      const search = searchKey(
-        [
-          who.name,
-          isStudent ? '' : who.email,
-          task.title,
-          task.kind,
-          subject.code,
-          subject.name,
-          taskLabel(task).due.match(/Ref \S+$/)?.[0],
-        ].join(' '),
-      )
+      const search = isStudent
+        ? searchTask(task, data.tasks, [task.kind, taskLabel(task).course, subject.name].join(' '))
+            .keywords
+        : searchKey(
+            [
+              who.name,
+              who.email,
+              task.title,
+              task.kind,
+              subject.code,
+              subject.name,
+              taskLabel(task).due.match(/Ref \S+$/)?.[0],
+            ].join(' '),
+          )
       return [{ id, risk, who, task, subject, state, grade, search }]
     })
   }, [data, risks, isStudent, student?.id, taskLabel])
@@ -297,6 +316,7 @@ export function Signals() {
     window.history.replaceState(window.history.state, '', url)
   }
   const needle = searchKey(query)
+  const terms = taskTerms(query).split(' ')
   const studentOptions = useMemo(() => {
     if (isStudent || studentId !== null) return []
     const ids = new Set(
@@ -317,31 +337,39 @@ export function Signals() {
   }, [isStudent, studentId, rows, scope, focus, taskId, data.students])
   const selectedStudents = new Set(students)
   const missing = students.length - studentOptions.filter((o) => selectedStudents.has(o.id)).length
-  const filtered = rows.filter(
+  const availableRows = rows.filter(
     (row) =>
       includesCourse(scope, row.subject.id) &&
       (!focus || row.subject.id === focus.id) &&
       matchesStudent(scope, row.who) &&
       (studentId === null || row.who.id === studentId) &&
-      (taskId === null || row.task.id === taskId) &&
+      (taskId === null || row.task.id === taskId),
+  )
+  const filtered = availableRows.filter(
+    (row) =>
       signalMatch(row.who.id, row.task.kind, row.state, selectedStudents, kind, status) &&
-      row.search.includes(needle),
+      (deadline === 'all' ||
+        matchesDeadline(Date.parse(row.task.due), row.state === 'Open', now, deadline)) &&
+      (isStudent ? terms.every((term) => row.search.includes(term)) : row.search.includes(needle)),
   )
   const matching = sortSignals(
     filtered.filter((row) => !level.length || level.includes(row.risk.level)),
     sort,
     openFirst,
+    now,
   )
-  // A deadline can recalculate the open row outside the chosen risk band.
-  // Keep Details attached to its underlying learner and task until closed.
-  const chosen = filtered.find((r) => r.id === selected)
-  const moved = !!chosen && level.length > 0 && !level.includes(chosen.risk.level)
+  // Keep a read-only dialog on this exact assignment as grades and deadlines
+  // change, even if the new status or probability drops it from the list.
+  const chosen = availableRows.find((r) => r.id === selected)
+  const changedFilter = !!chosen && !filtered.includes(chosen)
+  const moved = !!chosen && !changedFilter && level.length > 0 && !level.includes(chosen.risk.level)
   useLayoutEffect(() => {
     if (selected && !chosen) setSelected('')
   }, [selected, chosen])
   const shown = matching.slice(0, visible).map((r) => ({ ...r, label: personLabel(r.who) }))
   const reset = () => {
     setStatus(['Open'])
+    setDeadline('all')
     setSort('Highest risk')
     setOpenFirst(true)
     clearLink('student', 'task', 'focusCourse')
@@ -359,6 +387,7 @@ export function Signals() {
     focus ||
     studentFilter ||
     taskFilter ||
+    deadline !== 'all' ||
     !justOpen ||
     !openFirst ||
     sort !== 'Highest risk'
@@ -376,6 +405,7 @@ export function Signals() {
     <div className="sgFilters sgRiskFilters">
       <SearchBox
         label={isStudent ? 'Search tasks' : 'Search students or tasks'}
+        placeholder={isStudent ? 'Task, course or date' : undefined}
         value={query}
         change={setQuery}
       />
@@ -393,8 +423,29 @@ export function Signals() {
         label="Task status"
         options={taskStates}
         selected={status}
-        change={setStatus}
+        change={(next) => {
+          if (next.length && !next.includes('Open')) setDeadline('all')
+          setStatus(next)
+        }}
       />
+      {isStudent && (
+        <select
+          className="sgDeadline"
+          aria-label="Deadline"
+          value={deadline}
+          disabled={!includesOpen}
+          title={
+            includesOpen ? 'Filter open tasks by deadline' : 'Include Open in Task status first'
+          }
+          onChange={(e) => setDeadline(readDeadline(e.target.value))}
+        >
+          {Object.entries(deadlineOptions).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   )
   if (unavailable)
@@ -553,17 +604,34 @@ export function Signals() {
             </button>
           )}
           <div className="sgOrder">
-            <label className="sgOpenFirst">
-              <input
-                type="checkbox"
-                checked={openFirst}
-                onChange={(e) => setOpenFirst(e.target.checked)}
-              />
-              Open first
-            </label>
+            {sort !== 'Deadline urgency' && (
+              <label className="sgOpenFirst">
+                <input
+                  type="checkbox"
+                  checked={openFirst}
+                  onChange={(e) => setOpenFirst(e.target.checked)}
+                />
+                Open first
+              </label>
+            )}
             <SignalSort value={sort} change={setSort} personal={isStudent} openFirst={openFirst} />
           </div>
         </div>
+        {isStudent && (deadline !== 'all' || sort === 'Deadline urgency' || !includesOpen) && (
+          <p className="sgTiming">
+            {!includesOpen && 'Include Open in Task status to filter by deadline. '}
+            {deadline !== 'all' && 'Deadline filters show open tasks only. '}
+            {sort === 'Deadline urgency' &&
+              includesOpen &&
+              'Past due first, then tasks due within 24 hours, 48 hours, 7 days and later. Higher risk comes first in each group.'}
+            {sort === 'Deadline urgency' &&
+              includesOpen &&
+              !justOpen &&
+              deadline === 'all' &&
+              ' Closed tasks come last.'}
+            {sort === 'Deadline urgency' && !includesOpen && 'Closed tasks are ordered by risk.'}
+          </p>
+        )}
         {matching.length ? (
           <div className="tableWrap sgTable">
             <table>
@@ -593,12 +661,20 @@ export function Signals() {
                         {taskLabel(r.task).course} · {r.task.kind}
                         {r.state !== 'Open' && ' · ' + r.state}
                         {r.state === 'Open' &&
-                          Date.parse(r.task.due) <= Date.now() &&
+                          !isStudent &&
+                          Date.parse(r.task.due) <= now &&
                           ' · Past due'}
                         {r.risk.priorCount < 3 && ' · Limited history'}
                       </small>
                     </td>
-                    <td className="sgDue">{taskLabel(r.task).due}</td>
+                    <td className="sgDue">
+                      {taskLabel(r.task).due}
+                      {isStudent && r.state === 'Open' && (
+                        <small className={Date.parse(r.task.due) <= now ? 'sgLate' : 'sgWindow'}>
+                          {urgencyLabels[urgencyRank(Date.parse(r.task.due), true, now)]}
+                        </small>
+                      )}
+                    </td>
                     <td className="sgProbability">
                       <Meter risk={r.risk} />
                     </td>
@@ -630,17 +706,32 @@ export function Signals() {
             message={
               !rows.length
                 ? 'No enrolled tasks to assess yet.'
-                : isStudent && justOpen && level.length === 1 && !query && !kind.length && !focus && !taskFilter
-                  ? 'No open tasks at ' + level[0].toLowerCase() + ' risk in these courses. Choose All levels to review other open tasks.'
-                : justOpen && !filterActive
-                  ? 'No open tasks here. Choose All tasks to include completed and graded work.'
-                  : 'No tasks match these filters.'
+                : isStudent &&
+                    deadline === 'all' &&
+                    justOpen &&
+                    level.length === 1 &&
+                    !query &&
+                    !kind.length &&
+                    !focus &&
+                    !taskFilter
+                  ? 'No open tasks at ' +
+                    level[0].toLowerCase() +
+                    ' risk in these courses. Choose All levels to review other open tasks.'
+                  : justOpen && !filterActive
+                    ? 'No open tasks here. Choose All tasks to include completed and graded work.'
+                    : 'No tasks match these filters.'
             }
           />
         )}
-        {!matching.length && scope.ids.length > 0 && (
+        {(!matching.length || isStudent) && scope.ids.length > 0 && (
           <div className="sgReset">
-            <button className="btn" onClick={() => setCourseId('all')}>
+            <button
+              className="btn"
+              onClick={() => {
+                if (isStudent) clearLink('focusCourse')
+                setCourseId('all')
+              }}
+            >
               Reset all courses
             </button>
             <small>Changes the course selection across this view.</small>
@@ -658,7 +749,7 @@ export function Signals() {
         </aside>
       </section>
       {info && (
-        <Modal title="How risk is estimated" onClose={() => setInfo(false)}>
+        <Modal refreshSafe title="How risk is estimated" onClose={() => setInfo(false)}>
           <div className="sgDetail">
             <p>{MODEL_INFO}</p>
             <div className="sgBreakdown">
@@ -674,6 +765,13 @@ export function Signals() {
               of a score below 70% at 60%. A score of exactly 70% meets the target. The bands use
               unrounded probabilities. Only open High tasks can prompt a risk check-in.
             </p>
+            {isStudent && (
+              <p>
+                <strong>Timing.</strong> A deadline filter changes which tasks appear. Sorting by
+                urgency puts past-due work first. Neither changes a probability or triggers an
+                email.
+              </p>
+            )}
             <p>
               <strong>Grade history.</strong> Each recorded percentage in this course counts equally
               if its deadline has passed and is earlier than the target. A zero counts. A missing
@@ -694,8 +792,8 @@ export function Signals() {
               <strong>Workload.</strong> Up to three other open tasks due within 72 hours before or
               after this deadline count across all enrolled courses, even when a course filter hides
               them. Study hours and weekly goals do not affect risk. Completing a study session
-              leaves the task open. Marking the task complete or grading it removes it from
-              nearby tasks’ workload counts.
+              leaves the task open. Marking the task complete or grading it removes it from nearby
+              tasks’ workload counts.
             </p>
             <p>
               Open <strong>Details → Show calculation</strong> for the numbers. Past tasks use
@@ -706,16 +804,26 @@ export function Signals() {
         </Modal>
       )}
       {chosen && (
-        <Modal title={chosen.task.title} onClose={() => setSelected('')}>
+        <Modal refreshSafe title={chosen.task.title} onClose={() => setSelected('')}>
           <div className="sgDetail">
-            <p>
-              <strong>{personLabel(chosen.who)}</strong> · {taskLabel(chosen.task).course} ·{' '}
-              {chosen.task.kind}
-            </p>
-            <p>
-              {chosen.state} · Due {taskLabel(chosen.task).due}
-              {chosen.grade && ' · Scored ' + earned(chosen.grade, chosen.task)}
-            </p>
+            <div className="sgTaskContext">
+              <p>
+                <strong>{personLabel(chosen.who)}</strong> · {taskLabel(chosen.task).course} ·{' '}
+                {chosen.task.kind}
+              </p>
+              <p>
+                {chosen.state} · Due {taskLabel(chosen.task).due}
+                {chosen.grade && (
+                  <strong>{' · Scored ' + earned(chosen.grade, chosen.task)}</strong>
+                )}
+              </p>
+            </div>
+            {changedFilter && (
+              <p role="status" className="sgFine">
+                This task has changed and no longer matches your filters. Its current status is{' '}
+                {chosen.state}.
+              </p>
+            )}
             {moved && (
               <p role="status" className="sgFine">
                 The updated estimate is {chosen.risk.level}. This task is now outside the selected
@@ -726,12 +834,18 @@ export function Signals() {
               <RiskLabel risk={chosen.risk} />
               <Meter risk={chosen.risk} />
               <p>
-                {chosen.state === 'Open'
-                  ? 'Estimated chance of scoring below 70%'
-                  : 'Recalculated chance of scoring below 70% using current records'}
+                <strong>
+                  {chosen.state === 'Open'
+                    ? 'Estimated chance of scoring below 70%'
+                    : 'Recalculated chance of scoring below 70% using current records'}
+                </strong>
+                <br />
+                {chosen.grade
+                  ? 'The actual score appears above. This calculation excludes that score.'
+                  : 'This percentage measures risk. A score of exactly 70% meets the target.'}
               </p>
             </div>
-            {chosen.state === 'Open' && Date.parse(chosen.task.due) <= Date.now() && (
+            {chosen.state === 'Open' && Date.parse(chosen.task.due) <= now && (
               <p className="sgFine">
                 <strong>Past due.</strong> Follow up directly. Achieva won’t email a reminder after
                 the deadline.
@@ -742,13 +856,32 @@ export function Signals() {
             {chosen.risk.priorCount < 3 && (
               <p className="sgFine">
                 <strong>Limited history.</strong> Fewer than three earlier scores are available.
-                Review the student’s work before drawing conclusions.
+                {isStudent
+                  ? 'Your estimate relies more on the assumed score of 80%.'
+                  : 'Review the student’s work before drawing conclusions.'}
               </p>
             )}
-            <ul>
-              {chosen.risk.reasons.map((reason, i) => (
-                <li key={i}>{reason}</li>
+            <ul className="sgFactors">
+              {chosen.risk.reasons.slice(0, 3).map((reason, i) => (
+                <li key={i}>
+                  <strong>{['Earlier grades', 'Recent grades', 'Other open work'][i]}</strong>
+                  <span>
+                    {reason}
+                    {i === 2 && ' Includes other courses, even when filtered out.'}
+                  </span>
+                </li>
               ))}
+              <li>
+                <strong>Task type</strong>
+                <span>
+                  {chosen.task.kind} ·{' '}
+                  {chosen.risk.factors.kindTerm === 0
+                    ? 'No task type adjustment.'
+                    : chosen.risk.factors.kindTerm > 0
+                      ? 'Higher estimated risk than a quiz with the same grades and workload.'
+                      : 'Lower estimated risk than a quiz with the same grades and workload.'}
+                </span>
+              </li>
             </ul>
             <RiskExplanation risk={chosen.risk} />
             <p className="sgFine">
@@ -976,8 +1109,8 @@ export function Emails({ reminderRequest = 0 }: { reminderRequest?: number } = {
                   (countAllowed === 1 ? 'course.' : 'courses.')}
             </p>
             <p>
-              {eligible} {eligible === 1 ? 'eligible recipient' : 'eligible recipients'} across active
-              courses.
+              {eligible} {eligible === 1 ? 'eligible recipient' : 'eligible recipients'} across
+              active courses.
             </p>
           </div>
           <button className="btn" onClick={() => navigate('/students', 'opt-in-roster')}>

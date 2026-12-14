@@ -1,4 +1,5 @@
 import { inbox, type InboxEnv } from './inbox'
+import { reconcileRiskReads, riskSnapshot } from '../src/academic/risk-reads'
 import { seedData } from '../src/academic/seed'
 import type { Data, State } from '../src/academic/types'
 import { captureGradeRisk } from './grade-risk'
@@ -131,8 +132,9 @@ export async function handleApi(
     let usedBytes: number
     if (request.method === 'GET') {
       if (studentId) {
-        const personal = studentData(state.data, studentId)
+        let personal = studentData(state.data, studentId)
         if (since === String(state.version)) return new Response(null, { status: 204, headers })
+        if (personal.riskReadAt) personal = riskSnapshot(personal, Date.now()).data
         return Response.json(
           {
             profile,
@@ -145,6 +147,7 @@ export async function handleApi(
           { headers },
         )
       }
+      if (state.data.riskReadAt) state.data = riskSnapshot(state.data, Date.now()).data
       // A removed secret must not prevent unrelated edits after reloading.
       if (!emailConfigured) state.data.emailEnabled = false
       // Refresh time-dependent previews without sending mail on a read.
@@ -179,6 +182,7 @@ export async function handleApi(
         if (typeof body.id !== 'string' || !body.id.trim())
           throw new Problem('Missing message ID.', 400)
       } else {
+        if (state.data.riskReadAt) state.data = riskSnapshot(state.data, now, studentId).data
         // Materialize clock-only changes before applying edits. An edit that
         // creates a new preview gets the edit time, even for an older grade.
         state.mail = reconcile(state.data, state.mail, false, undefined, now, undefined, true)
@@ -187,6 +191,7 @@ export async function handleApi(
             throw new Problem('Only study record changes are allowed.', 403)
           const merged = applyStudentChanges(state.data, studentId, body.changes)
           validate(merged, state.data)
+          reconcileRiskReads(state.data, merged, now, studentId)
           state.data = merged
           // A personal save cannot trigger delivery or change instructor settings.
           state.mail = reconcile(state.data, state.mail, false, undefined, now)
@@ -210,6 +215,7 @@ export async function handleApi(
         validate(body.data, state.data)
         rememberMailTitles(state.data, body.data)
         reopenRescheduledAlerts(state.data, body.data)
+        reconcileRiskReads(state.data, body.data, now)
         captureGradeRisk(state.data, body.data, now)
         state.data = body.data
         if (!emailConfigured && state.data.emailEnabled) {

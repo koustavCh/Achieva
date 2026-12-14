@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks } from 'node:module'
+import {
+  matchesTaskReference,
+  reminderDetail,
+  taskDescription,
+  taskQualifier,
+} from '../src/academic/task-details.ts'
+import { signalTaskLabels } from '../src/academic/signal-task-labels.ts'
+import { searchResults, searchTask } from '../src/academic/workspace-navigation.ts'
 import { workspaceUpdate } from '../src/academic/workspace-update.ts'
 import { calculateRisks } from '../src/academic/risk.ts'
 import { removePlans, savePlan, setPlanDone } from '../src/academic/plan-actions.ts'
@@ -215,4 +223,93 @@ test('a student cannot read or mark tasks due before their enrollment', () => {
     () => applyStudentChanges(d, sid, { fields: { completed: { [sid]: [task.id] } }, grades: [] }),
     denied,
   )
+})
+
+function lateEnrollment() {
+  const d = fixture()
+  const common = {
+    courseId: 'cs-301',
+    title: 'Repeated-hour lab',
+    kind: 'Lab',
+    maxPoints: 20,
+  }
+  // Fall back in New York. The two deadlines both display as 1:30 AM.
+  const hidden = { ...common, id: 'private-a123456', due: '2002-10-27T05:30:00Z' }
+  const visible = { ...common, id: 'visible-b123456', due: '2002-10-27T06:30:00Z' }
+  d.tasks.push(hidden, visible)
+  d.students[0].enrolledAt = { 'cs-301': '2002-10-27T06:00:00Z' }
+  validate(d)
+  return { d, hidden, visible }
+}
+
+test('late enrollment preserves the exact reference across reminders, risk, planner and search', () => {
+  const { d, hidden, visible } = lateEnrollment()
+  const original = structuredClone(d)
+  const view = wire(studentData(d, sid))
+  const task = view.tasks.find((t) => t.id === visible.id)
+  const text = JSON.stringify(view)
+  assert(!text.includes(hidden.id))
+  assert(!text.includes(hidden.due))
+  assert.deepEqual(task, { ...visible, displayRef: 'b123456' })
+  assert.equal(view.tasks.filter((t) => t.displayRef).length, 1)
+  assert.equal(reminderDetail(task, view.tasks), reminderDetail(visible, d.tasks))
+  assert.equal(taskDescription(task, view.tasks), taskDescription(visible, d.tasks))
+  assert.equal(taskQualifier(task, view.tasks), taskQualifier(visible, d.tasks))
+  const label = signalTaskLabels(view.tasks, view.courses)(task)
+  assert.match(label.due, /Ref b123456$/)
+  assert.match(label.qualifier, /Ref b123456$/)
+  const entries = view.tasks.map((t) => searchTask(t, view.tasks, t.courseId))
+  assert.deepEqual(searchResults(entries, 'Ref b123456', 20).shown, [
+    searchTask(visible, d.tasks, visible.courseId),
+  ])
+  for (const q of ['ref b123456', 'b123456']) assert(matchesTaskReference(task, view.tasks, q))
+  for (const q of ['123456', 'ref a123456', 'a123456'])
+    assert(!matchesTaskReference(task, view.tasks, q))
+  validate(view)
+  validate(structuredClone(view), view)
+  assert.deepEqual(d, original)
+  const updated = save(d, (draft) => draft.completed[sid].push(visible.id))
+  assert.deepEqual(updated.tasks, original.tasks)
+  assert.equal(
+    studentData(updated, sid).tasks.find((t) => t.id === visible.id).displayRef,
+    'b123456',
+  )
+})
+
+test('references recompute after enrollment or task changes and never become writable', () => {
+  const { d, hidden, visible } = lateEnrollment()
+  const view = studentData(d, sid)
+  const projected = view.tasks.find((t) => t.id === visible.id)
+  const forged = { ...projected, displayRef: '123456' }
+  for (const t of [projected, forged, { ...projected, displayRef: 'bogus' }]) {
+    assert.throws(() => applyStudentChanges(d, sid, { fields: { tasks: [t] }, grades: [] }), denied)
+    const update = { ...d, studyPeers: [], tasks: d.tasks.map((x) => (x.id === t.id ? t : x)) }
+    assert.throws(() => validate(update, d), /references are read-only/)
+  }
+  const enrolled = structuredClone(d)
+  delete enrolled.students[0].enrolledAt
+  const full = studentData(enrolled, sid)
+  const task = full.tasks.find((t) => t.id === visible.id)
+  assert.deepEqual(task, visible)
+  assert.equal(taskDescription(task, full.tasks), taskDescription(projected, view.tasks))
+  const removed = { ...d, tasks: d.tasks.filter((t) => t.id !== hidden.id) }
+  const current = studentData(removed, sid)
+  const unique = current.tasks.find((t) => t.id === visible.id)
+  assert.deepEqual(unique, visible)
+  assert.doesNotMatch(taskDescription(unique, current.tasks), /Ref /)
+})
+
+test('a hidden duplicate cannot shorten a reference when another duplicate is still visible', () => {
+  const { d, visible } = lateEnrollment()
+  d.tasks.push({ ...visible, id: 'visible-x334455' })
+  validate(d)
+  const view = wire(studentData(d, sid))
+  const twins = view.tasks.filter((t) => t.title === visible.title)
+  assert.equal(twins.length, 2)
+  for (const t of twins) {
+    const original = d.tasks.find((x) => x.id === t.id)
+    assert.equal(taskDescription(t, view.tasks), taskDescription(original, d.tasks))
+  }
+  assert.equal(twins[0].displayRef, 'b123456')
+  assert(!('displayRef' in twins[1]))
 })

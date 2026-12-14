@@ -36,6 +36,8 @@ export type Course = {
 }
 export type Task = {
   id: string
+  // Display-only suffix of this task's ID on a restricted student response.
+  readonly displayRef?: string
   courseId: string
   title: string
   kind: Kind
@@ -79,6 +81,7 @@ export type Data = {
   reminders: Reminder[]
   completed: Record<string, string[]>
   dismissed: string[]
+  riskReadAt?: Record<string, number>
   preferences: Record<string, string>
   mailTemplate?: import('./mail-template.ts').MailTemplate
   mailManual?: boolean

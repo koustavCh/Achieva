@@ -55,8 +55,8 @@ export function newWorkspaceEntry(target: string, current: string) {
 
 // Keep month and day together so “Dec 12” cannot match a Dec 7 deadline
 // at 12 PM. Pad single-digit days to distinguish Dec 1 from Dec 10.
-function taskTerms(value: string) {
-  return searchKey(value).replace(
+export function taskTerms(value: string) {
+  return searchKey(value.replace(/,/g, ' ')).replace(
     /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) (\d{1,2})\b/g,
     (_, month, day) => month + '-' + day.padStart(2, '0'),
   )
