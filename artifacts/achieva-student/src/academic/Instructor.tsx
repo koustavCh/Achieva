@@ -1,3 +1,4 @@
+import { unlinkDeletedTask } from './plan-actions'
 import { riskPercent } from './risk'
 import { bulkSelection, selectedIds, toggleSelection } from './bulk-selection'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -1671,7 +1672,7 @@ export function Gradebook() {
         const ok = await save((d) => {
           d.tasks = d.tasks.filter((k) => k.id !== t.id)
           d.grades = d.grades.filter((g) => g.taskId !== t.id)
-          for (const p of [...d.plans, ...d.reminders]) if (p.taskId === t.id) delete p.taskId
+          unlinkDeletedTask(d, t.id)
           for (const student of Object.keys(d.completed))
             d.completed[student] = d.completed[student].filter((task) => task !== t.id)
           d.dismissed = d.dismissed.filter(

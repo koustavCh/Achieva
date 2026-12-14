@@ -1,7 +1,9 @@
 import { identityProblem, semesters, termLabel } from './course-identity'
 import { useState } from 'react'
-import { Plus, Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
-import { id, type Course } from './types'
+import { ChevronDown, Plus, Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
+import { id, type ClassMeeting, type Course } from './types'
+import { meetingDays, meetingProblem, meetingsForCourse } from './class-meetings'
+import './class-meetings.css'
 import { useWorkspace, Modal } from './workspace'
 import { sectionDependencies, removeEmptyCourse } from './course-records'
 
@@ -21,7 +23,7 @@ export function CourseEditor({
     () =>
       original ??
       (template
-        ? { ...template, id: id(), section: '', archived: false }
+        ? { ...template, id: id(), section: '', archived: false, meetings: [] }
         : {
             id: id(),
             code: '',
@@ -52,6 +54,16 @@ export function CourseEditor({
     setItem({ ...item, ...v })
     setError('')
   }
+  const [open, setOpen] = useState(false)
+  const meetings = meetingsForCourse(item)
+  const defaultDay = Math.max(
+    0,
+    meetingDays.findIndex((_, day) => !meetings.some((m) => m.day === day)),
+  )
+  const changeMeeting = (index: number, change: Partial<ClassMeeting>) =>
+    set({
+      meetings: meetings.map((m, i) => (i === index ? { ...m, ...change } : m)),
+    })
   const field = (
     k: 'code' | 'name' | 'instructor' | 'room' | 'section',
     label: string,
@@ -83,6 +95,13 @@ export function CourseEditor({
       return setError('Complete all course fields.')
     const issue = identityProblem(record, catalog.courses)
     if (issue) return setError(issue)
+    const scheduleIssue = meetingProblem(record.meetings)
+    if (scheduleIssue) {
+      setOpen(true)
+      return setError(scheduleIssue)
+    }
+    if (record.meetings)
+      record.meetings = record.meetings.map((m) => ({ ...m, kind: m.kind.trim() }))
     if (
       await save(
         (d) => {
@@ -163,6 +182,123 @@ export function CourseEditor({
             </select>
           </label>
         </div>
+        <section className="classSchedule">
+          <button
+            type="button"
+            className="classToggle"
+            aria-label="Weekly class meetings"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            <span>Weekly class meetings</span>
+            <span>
+              {meetings.length || 'None'} <ChevronDown size={16} />
+            </span>
+          </button>
+          {open && (
+            <div className="classFields">
+              <p className="insHelp">
+                Meetings use the course location and repeat weekly in the student’s local time. Add
+                dates to limit a meeting to the term. Save the course to apply changes.
+              </p>
+              {meetings.map((m, i) => (
+                <fieldset key={i} className="classMeeting">
+                  <legend>Meeting {i + 1}</legend>
+                  <div className="formGrid">
+                    <label className="field">
+                      Meeting name
+                      <input
+                        value={m.kind}
+                        required
+                        maxLength={80}
+                        placeholder="Lecture"
+                        onChange={(e) => changeMeeting(i, { kind: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      Day
+                      <select
+                        value={m.day}
+                        onChange={(e) => changeMeeting(i, { day: Number(e.target.value) })}
+                      >
+                        {meetingDays.map((name, index) => (
+                          <option key={index} value={index}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="formGrid">
+                    <label className="field">
+                      Start time
+                      <input
+                        type="time"
+                        required
+                        value={m.start}
+                        onChange={(e) => changeMeeting(i, { start: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      End time
+                      <input
+                        type="time"
+                        required
+                        value={m.end}
+                        onChange={(e) => changeMeeting(i, { end: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="formGrid">
+                    <label className="field">
+                      From (optional)
+                      <input
+                        type="date"
+                        value={m.from ?? ''}
+                        onChange={(e) => changeMeeting(i, { from: e.target.value || undefined })}
+                      />
+                    </label>
+                    <label className="field">
+                      Until (optional)
+                      <input
+                        type="date"
+                        value={m.until ?? ''}
+                        onChange={(e) => changeMeeting(i, { until: e.target.value || undefined })}
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="acLink courseDanger"
+                    aria-label={'Remove meeting ' + (i + 1)}
+                    onClick={() => set({ meetings: meetings.filter((_, index) => index !== i) })}
+                  >
+                    <Trash2 size={15} /> Remove
+                  </button>
+                </fieldset>
+              ))}
+              <button
+                type="button"
+                className="acLink"
+                onClick={() =>
+                  set({
+                    meetings: [
+                      ...meetings,
+                      {
+                        kind: 'Lecture',
+                        day: defaultDay,
+                        start: '09:00',
+                        end: '10:00',
+                      },
+                    ],
+                  })
+                }
+              >
+                <Plus size={16} /> Add meeting
+              </button>
+            </div>
+          )}
+        </section>
         <p className="insHelp">
           {original
             ? 'Updating these details keeps the roster, assessments and grades in place.'

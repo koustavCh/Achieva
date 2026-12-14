@@ -693,7 +693,9 @@ export function Signals() {
             <p>
               <strong>Workload.</strong> Up to three other open tasks due within 72 hours before or
               after this deadline count across all enrolled courses, even when a course filter hides
-              them.
+              them. Study hours and weekly goals do not affect risk. Completing a study session
+              leaves the task open. Marking the task complete or grading it removes it from
+              nearby tasks’ workload counts.
             </p>
             <p>
               Open <strong>Details → Show calculation</strong> for the numbers. Past tasks use

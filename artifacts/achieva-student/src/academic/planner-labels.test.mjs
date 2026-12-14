@@ -93,7 +93,8 @@ test('planner and alert actions disambiguate assessments even after an identical
       'Edit Study for ',
       'Delete Study for ',
     ]) {
-      assert.ok(planner.includes('aria-label="' + action + key + '"'), action + key)
+      const suffix = action.includes('Study for') ? ' · BIO 115 · ' : '"'
+      assert.ok(planner.includes('aria-label="' + action + key + suffix), action + key)
     }
     assert.ok(planner.includes('45 min · ' + task.title + ' · ' + detail + '</small>'))
     assert.ok(planner.includes('BIO 115 · Quiz · ' + detail + '</small>'))

@@ -1,0 +1,62 @@
+.classSchedule {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.classToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  font-size: 0.93rem;
+  font-weight: 600;
+  text-align: left;
+  background: #f6f8fc;
+}
+.classToggle:focus-visible {
+  outline-offset: -3px;
+}
+.classToggle span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+}
+.classToggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.classFields,
+.classMeeting {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.classFields {
+  padding: 14px;
+}
+.classMeeting {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 0;
+}
+.classMeeting legend {
+  font-size: 0.875rem;
+  font-weight: 600;
+  padding: 0 6px;
+}
+.classMeeting input,
+.classMeeting select {
+  min-height: 40px;
+}
+.classFields .acLink {
+  justify-self: start;
+}
+@media (max-width: 500px) {
+  .classMeeting .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}

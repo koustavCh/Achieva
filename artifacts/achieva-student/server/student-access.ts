@@ -92,7 +92,7 @@ const writable = new Set([
   'emailEnabled',
 ])
 const common = ['id', 'studentId', 'courseId', 'taskId', 'title']
-const planKeys = new Set([...common, 'start', 'minutes', 'done'])
+const planKeys = new Set([...common, 'start', 'minutes', 'done', 'seriesId'])
 const reminderKeys = new Set([...common, 'at', 'read'])
 const targets = new Set(['4', '6', '8', '10', '12', '14', '16', '18', '20', '24', '30', '35', '40'])
 

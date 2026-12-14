@@ -12,12 +12,38 @@ import {
 
 export const linkedId = (planId: string) => 'plan-' + planId
 
-// Earlier versions retained a plan's ID after an alert was moved to Personal
-// or another course. Those alerts belong to the student independently.
-export function linkedReminder(d: Data, plan: Plan) {
-  return d.reminders.find(
-    (r) => r.studentId === plan.studentId && r.id === linkedId(plan.id) && r.courseId === plan.courseId,
+// Earlier saves can have a plan-prefixed ID even after an alert moved to
+// another task, another course or Personal. Those reminders are independent.
+export function isPlanReminder(plan: Plan | undefined, reminder: Reminder) {
+  return (
+    !!plan &&
+    plan.studentId === reminder.studentId &&
+    linkedId(plan.id) === reminder.id &&
+    plan.courseId === reminder.courseId &&
+    plan.taskId === reminder.taskId
   )
+}
+
+export function linkedReminder(d: Data, plan: Plan) {
+  return d.reminders.find((r) => isPlanReminder(plan, r))
+}
+
+// Removing a task can leave both a plan and a previously moved reminder with
+// no task. Retire stale IDs before clearing the only evidence of the move.
+export function unlinkDeletedTask(d: Data, taskId: string) {
+  const plans = new Map(d.plans.map((p) => [linkedId(p.id), p]))
+  for (const r of d.reminders) {
+    const plan = plans.get(r.id)
+    if (
+      plan &&
+      plan.studentId === r.studentId &&
+      (plan.taskId === taskId || r.taskId === taskId) &&
+      !isPlanReminder(plan, r)
+    )
+      r.id = id()
+    if (r.taskId === taskId) delete r.taskId
+  }
+  for (const p of d.plans) if (p.taskId === taskId) delete p.taskId
 }
 
 function standalone(d: Data, r: Reminder) {
@@ -38,12 +64,12 @@ export function removePlans(d: Data, sid: string, remove: (p: Plan) => boolean) 
   d.reminders = d.reminders.flatMap((r) => {
     const plan = removed.get(r.id)
     if (!plan || r.studentId !== sid) return [r]
-    return r.courseId === plan.courseId ? [] : [standalone(d, r)]
+    return isPlanReminder(plan, r) ? [] : [standalone(d, r)]
   })
 }
 
 export function savePlan(d: Data, plan: Plan, alert?: Pick<Reminder, 'title' | 'at' | 'read'>) {
-  // Check the old course before replacing the plan, even if its new course
+  // Check the original plan before replacing it, even if its new task or course
   // happens to match the destination of a previously moved alert.
   removePlans(d, plan.studentId, (p) => p.id === plan.id)
   d.plans.push(plan)
@@ -70,10 +96,14 @@ export function setPlanDone(d: Data, planId: string, done: boolean) {
 }
 
 export function saveReminder(d: Data, reminder: Reminder) {
-  const plan = d.plans.find((p) => p.studentId === reminder.studentId && linkedId(p.id) === reminder.id)
-  const existing = d.reminders.find((r) => r.studentId === reminder.studentId && r.id === reminder.id)
+  const plan = d.plans.find(
+    (p) => p.studentId === reminder.studentId && linkedId(p.id) === reminder.id,
+  )
+  const existing = d.reminders.find(
+    (r) => r.studentId === reminder.studentId && r.id === reminder.id,
+  )
   const moved =
-    plan && (plan.courseId !== reminder.courseId || (existing && existing.courseId !== plan.courseId))
+    plan && (!isPlanReminder(plan, reminder) || (existing && !isPlanReminder(plan, existing)))
   d.reminders = d.reminders.filter((r) => r !== existing)
   d.reminders.push(
     moved ? standalone(d, reminder) : { ...reminder, read: !!plan?.done || reminder.read },
@@ -126,13 +156,14 @@ export function alertsFor(data: Data, sid: string, risks: Risk[], now: number): 
   const muted = new Map(
     data.plans
       .filter((p) => p.studentId === sid && (p.done || (p.taskId && !assigned.has(p.taskId))))
-      .map((p) => [linkedId(p.id), p.courseId]),
+      .map((p) => [linkedId(p.id), p]),
   )
   const items: AlertItem[] = data.reminders
     .filter(
       (r) =>
         r.studentId === sid &&
-        (!r.courseId || (student.courseIds.includes(r.courseId) && muted.get(r.id) !== r.courseId)) &&
+        (!r.courseId || student.courseIds.includes(r.courseId)) &&
+        !isPlanReminder(muted.get(r.id), r) &&
         (!r.taskId || assigned.has(r.taskId)),
     )
     .map((r) => ({

@@ -12,7 +12,16 @@ export type Student = {
   emailOptIn: boolean
   demo?: boolean
 }
+export type ClassMeeting = {
+  day: number // Monday = 0
+  kind: string
+  start: string
+  end: string
+  from?: string
+  until?: string
+}
 export type Course = {
+  meetings?: ClassMeeting[]
   id: string
   code: string
   name: string
@@ -39,8 +48,10 @@ export type Grade = {
   points: number
   riskAtEntry?: { at: string; probability: number; model: string }
 }
+export const maxStudyMinutes = 1440
 export type Plan = {
   id: string
+  seriesId?: string
   studentId: string
   courseId: string
   taskId?: string

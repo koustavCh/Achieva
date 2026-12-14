@@ -356,3 +356,49 @@ test('shortfalls are limited with sparse histories and the guard relaxes after e
     )
   }
 })
+
+test('study plans, study goals and reminders never replace actual task completion', () => {
+  const data = sample(
+    [task('target', 0), task('near', 3, 'Lab', 'B')],
+    [],
+    [student('s', ['A', 'B'])],
+  )
+  const base = calculateRisks(data, now)
+  data.plans = [0, 1, 2].map((index) => ({
+    id: 'session-' + index,
+    seriesId: 'series-1',
+    studentId: 's',
+    courseId: 'B',
+    taskId: 'near',
+    title: 'Review',
+    start: new Date(now + index * DAY).toISOString(),
+    minutes: 45,
+    done: false,
+  }))
+  data.preferences = { 's:target': '20' }
+  data.reminders = [
+    {
+      id: 'plan-session-0',
+      studentId: 's',
+      courseId: 'B',
+      taskId: 'near',
+      title: 'Start reviewing',
+      at: data.plans[0].start,
+      read: false,
+    },
+  ]
+  assert.deepEqual(calculateRisks(data, now), base)
+  data.plans[0].done = true
+  data.reminders[0].read = true
+  data.plans[1].minutes = 1440
+  data.plans.pop()
+  assert.deepEqual(calculateRisks(data, now), base)
+  data.completed = { s: ['near'] }
+  const finished = riskFor(data)
+  assert.equal(finished.factors.load, 0)
+  assert.ok(Math.abs(base[0].factors.logit - finished.factors.logit - coefficients.load) < 1e-12)
+  data.completed.s = []
+  assert.deepEqual(calculateRisks(data, now), base)
+  data.grades = [mark('near', 50)]
+  assert.deepEqual(riskFor(data), finished)
+})

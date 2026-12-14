@@ -1,0 +1,310 @@
+.task-controls {
+  display: grid;
+  gap: 10px;
+  margin: 15px 0 2px;
+}
+.task-search,
+.task-sort,
+.task-refine label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.task-search input {
+  width: 100%;
+  min-width: 120px;
+  flex: 1;
+}
+.task-search input,
+.task-controls select,
+.task-search button.btn {
+  min-height: 38px;
+  font-size: 0.875rem;
+  padding: 8px 10px;
+}
+.task-search button.btn[aria-expanded='true'] {
+  color: var(--blue);
+  background: #edf2ff;
+  border-color: #b8c8ff;
+}
+.task-sort span {
+  color: #5a677e;
+  font-size: 0.875rem;
+}
+.task-refine {
+  display: grid;
+  gap: 12px;
+  background: #f7f9fd;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 0.875rem;
+}
+.task-refine fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.task-refine fieldset div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.task-refine fieldset button {
+  padding: 6px 10px;
+  background: white;
+  border: 1px solid #dae0ec;
+  border-radius: 8px;
+  color: #3a465d;
+}
+.task-refine fieldset button[aria-pressed='true'] {
+  color: white;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.task-controls .study-text {
+  justify-self: start;
+}
+.study-copy .task-risk {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: #e6f7f2;
+  color: #106752;
+  border-radius: 5px;
+}
+.study-copy .task-risk[data-level='High'] {
+  background: #ffedec;
+  color: #a0322e;
+}
+.study-copy .task-risk[data-level='Moderate'] {
+  background: #fff3dc;
+  color: #885518;
+}
+.session-editor {
+  gap: 14px;
+}
+.session-editor .session-original {
+  color: #475c78;
+  background: #f5f7fb;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.session-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.session-presets,
+.session-summary > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.session-presets {
+  flex-wrap: wrap;
+}
+.session-presets button {
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  font-size: 0.875rem;
+  font-weight: 550;
+}
+.session-presets button[aria-pressed='true'] {
+  color: #2846bc;
+  background: #edf2ff;
+  border-color: #a9baff;
+}
+.session-presets span {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+.session-summary {
+  display: grid;
+  gap: 6px;
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: #304568;
+  background: #f0f5ff;
+  font-size: 0.9rem;
+}
+.session-summary svg {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+.session-editor .actions {
+  position: sticky;
+  bottom: -1px;
+  background: white;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  margin: 0;
+}
+@media (max-width: 580px) {
+  .session-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session-editor .study-when {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session-editor .field input[type='datetime-local'] {
+    min-height: 41px;
+  }
+}
+.study-conflicts {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #f3c78c;
+  background: #fff7eb;
+  color: #79410b;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+.study-conflicts p {
+  color: #864b11;
+}
+.study-conflicts ul {
+  max-height: 138px;
+  overflow: auto;
+  padding: 0 0 0 18px;
+  margin: 8px 0 0;
+}
+.study-conflicts li + li {
+  margin-top: 6px;
+}
+.planner-paging {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.planner-paging input[type='date'] {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  min-height: 34px;
+  font-size: 0.875rem;
+  margin-right: 5px;
+}
+.planner-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  color: var(--study-muted);
+  font-size: 0.86rem;
+  margin: 16px 0 6px;
+}
+.study-days.planner-month {
+  margin-top: 0;
+  gap: 5px;
+}
+.planner-month button {
+  min-height: 49px;
+  padding: 5px;
+  gap: 1px;
+}
+.planner-month button strong {
+  font-size: 0.95rem;
+}
+.planner-month button[data-adjacent='true']:not([aria-pressed='true']) {
+  background: #f3f5fa;
+  color: #626d80;
+}
+.planner-month button[data-adjacent='true'] strong {
+  font-weight: 400;
+  color: inherit;
+}
+.planner-key {
+  display: flex;
+  gap: 8px 17px;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  color: #526079;
+  margin: -6px 0 16px;
+}
+.planner-key span {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.planner-key i {
+  height: 8px;
+  width: 8px;
+  background: #6278f0;
+  border-radius: 50%;
+}
+.planner-key i.deadline {
+  background: #e99853;
+}
+.planner-key i.class {
+  background: #2caa91;
+}
+.study-agenda[data-view='day'] .study-row {
+  padding-block: 20px;
+}
+.study-agenda[data-view='day'] .study-time {
+  width: 92px;
+  align-self: flex-start;
+  color: #34435e;
+  font-weight: 600;
+}
+.study-agenda[data-view='day'] .study-time small {
+  display: block;
+  font-size: 0.8rem;
+  color: #57677d;
+  font-weight: 450;
+}
+.study-agenda[data-view='day'] .study-copy {
+  padding: 10px 12px;
+  border-left: 3px solid #7c91f8;
+  background: #f6f8ff;
+  border-radius: 6px;
+}
+.study-agenda[data-view='day'] .study-stamp.due + .study-copy {
+  border-color: #e99853;
+  background: #fff8f1;
+}
+.study-agenda[data-view='day'] .study-stamp.class + .study-copy {
+  border-color: #2caa91;
+  background: #f2fbf8;
+}
+@media (max-width: 520px) {
+  .study-schedule > .study-header .study-switch button {
+    padding-inline: 7px;
+  }
+  .planner-paging input[type='date'] {
+    width: 134px;
+  }
+  .planner-paging {
+    gap: 1px;
+  }
+  .study-agenda[data-view='day'] .study-time {
+    width: 73px;
+  }
+  .planner-month button {
+    padding-inline: 0;
+  }
+}
+.meeting-overview > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  font-size: 0.94rem;
+  color: #4d5c71;
+  padding-top: 10px;
+}
+.meeting-overview > div strong {
+  font-weight: 600;
+  color: #283854;
+}
+.meeting-overview > div small {
+  font-size: 0.875rem;
+}

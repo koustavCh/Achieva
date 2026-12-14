@@ -1,8 +1,9 @@
 import { validTemplate } from '../src/academic/mail-template'
 import { weightsValid } from '../src/academic/course-report'
+import { meetingProblem } from '../src/academic/class-meetings'
 import { identityProblem } from '../src/academic/course-identity'
 import { validEmail } from '../src/academic/student-email'
-import { isAssigned, kinds, type Data } from '../src/academic/types'
+import { isAssigned, kinds, maxStudyMinutes, type Data } from '../src/academic/types'
 
 export class Problem extends Error {
   status: number
@@ -105,6 +106,8 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
   distinct(plans, 'plan')
   distinct(reminders, 'reminder')
   for (const c of courses) {
+    const scheduleIssue = meetingProblem(c.meetings)
+    check(!scheduleIssue, scheduleIssue)
     check(
       text(c.code) &&
         text(c.name) &&
@@ -231,11 +234,12 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
     }
   }
   for (const p of plans) {
+    check(p.seriesId === undefined || identifier(p.seriesId), 'Invalid study series ID.')
     check(
       p.courseId &&
         Number.isInteger(p.minutes) &&
         p.minutes > 0 &&
-        p.minutes <= 1440 &&
+        p.minutes <= maxStudyMinutes &&
         date(p.start) &&
         typeof p.done === 'boolean',
       'Choose a course, date and duration of 1 to 1,440 minutes.',

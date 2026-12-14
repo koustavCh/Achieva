@@ -1,10 +1,12 @@
+import { meetingDays, meetingsForCourse } from './class-meetings'
 import { Performance, CompareCourses } from './CourseReports'
 import { taskDescription, taskQualifier } from './task-details'
 import { SectionRoster } from './SectionRoster'
 import { termLabel, termOrder } from './course-identity'
 import { CourseEditor, CourseActions } from './CourseEditor'
 import { useEffect, useState } from 'react'
-import { addDays, format, isSameDay, startOfWeek } from 'date-fns'
+import { addDays, differenceInCalendarWeeks, format, isSameDay, startOfWeek } from 'date-fns'
+import { plannerDate, plannerPath } from './planner-time'
 import {
   Activity,
   BookOpen,
@@ -448,6 +450,14 @@ function CoursePage({
     setCourseId,
   } = useWorkspace()
   const data = course.archived ? catalog : activeData
+  const meetings = meetingsForCourse(course)
+    .slice()
+    .sort((a, b) => a.day - b.day || a.start.localeCompare(b.start))
+  const meetingClock = (time: string) =>
+    new Date('2000-01-01T' + time).toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
   // A direct link may point outside the remembered list selection.
   const detailScope = includesCourse(scope, course.id) ? scope : unrestricted
   const intersection =
@@ -546,6 +556,27 @@ function CoursePage({
         </div>
       </div>
       {view === 'instructor' && <CourseActions course={course} after={after} />}
+      {meetings.length > 0 && !course.archived && (
+        <section className="panel acBox meeting-overview">
+          <h2>Class schedule</h2>
+          {meetings.map((m, i) => (
+            <div key={i}>
+              <strong>
+                {meetingDays[m.day]} · {m.kind}
+              </strong>
+              <span>
+                {meetingClock(m.start)} – {meetingClock(m.end)} · {course.room}
+              </span>
+              {(m.from || m.until) && (
+                <small>
+                  {m.from ? 'From ' + m.from + ' ' : ''}
+                  {m.until ? 'Through ' + m.until : ''}
+                </small>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
       {course.archived && (
         <p className="archivedNotice">
           Archived section · Restore this course to resume grading, enrollment and risk checks.
@@ -633,7 +664,7 @@ function CoursePage({
               const marks = grades.filter((g) => g.taskId === t.id)
               const closed = done.has(t.id)
               const qualifier = taskQualifier(t, data.tasks)
-              const overdue = !closed && Date.parse(t.due) < Date.now()
+              const overdue = !closed && Date.parse(t.due) <= Date.now()
               return (
                 <div className="acLine" key={t.id}>
                   {learner && !marks.length && (
@@ -756,11 +787,20 @@ function CoursePage({
 
 export function Workload() {
   const { data, student, scope, navigate, save, busy } = useWorkspace()
-  const [offset, setOffset] = useState(0)
+  const [offset, setOffset] = useState(() => {
+    const day = plannerDate(window.location.search)
+    return day ? differenceInCalendarWeeks(day, new Date(), { weekStartsOn: 1 }) : 0
+  })
+  function chooseWeek(next: number) {
+    setOffset(next)
+    const path = next ? '/workload?date=' + dayKey(monday(next)) : '/workload'
+    window.history.replaceState(window.history.state, '', path)
+  }
   const [editing, setEditing] = useState(false)
   if (!student) return <div className="panel acEmpty">Select a student to view their workload.</div>
   const start = monday(offset),
     end = addDays(start, 7)
+  const planner = offset ? plannerPath('week', start) : '/planner'
   const key = student.id + ':target',
     target = Number(data.preferences[key]) || 14
   const courses = data.courses.filter(
@@ -792,21 +832,24 @@ export function Workload() {
       <div className="pageHead">
         <div>
           <h1>Study workload</h1>
-          <p>Hours are based on the duration of your study blocks.</p>
+          <p>
+            Each session counts in the week it starts. Completing a session logs study time. Mark
+            the task complete separately in the planner.
+          </p>
         </div>
         <div className="actions">
           <CourseFilter label="Study time by course" />
           <button
             className="btn primary"
             disabled={!courses.length}
-            onClick={() => navigate('/planner?new=1')}
+            onClick={() => navigate(planner + (offset ? '&new=1' : '?new=1'))}
           >
             <Plus size={17} />
             Add study block
           </button>
         </div>
       </div>
-      <WeekPicker offset={offset} change={setOffset} />
+      <WeekPicker offset={offset} change={chooseWeek} />
       <section className="panel acBox">
         <div className="acSpread">
           <h2>Weekly goal · all courses</h2>
@@ -873,7 +916,7 @@ export function Workload() {
               </div>
             )
           })}
-          <button className="acLink" onClick={() => navigate('/planner')}>
+          <button className="acLink" onClick={() => navigate(planner)}>
             <CalendarDays size={16} />
             Open planner
           </button>
