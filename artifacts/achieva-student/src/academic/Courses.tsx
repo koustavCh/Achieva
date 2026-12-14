@@ -1,6 +1,7 @@
 import { meetingDays, meetingsForCourse } from './class-meetings'
 import { Performance, CompareCourses } from './CourseReports'
-import { taskDescription, taskQualifier } from './task-details'
+import { taskDeadline, taskDescription, taskQualifier } from './task-details'
+import { recentResults } from './course-results'
 import { SectionRoster } from './SectionRoster'
 import { termLabel, termOrder } from './course-identity'
 import { CourseEditor, CourseActions } from './CourseEditor'
@@ -30,6 +31,7 @@ import {
   courseSummary,
   courseMatches,
   courseListOptions,
+  readCourseLink,
   overviewCourseVisit,
   courseOrders,
   compareCourses,
@@ -38,7 +40,6 @@ import {
 import { includesCourse, unrestricted } from './course-scope'
 import {
   averageGrade,
-  dateLabel,
   isAssigned,
   gradePercent,
   type Course,
@@ -125,28 +126,45 @@ export function Courses() {
   const params = new URLSearchParams(location.search)
   const visit = overviewCourseVisit(params, learner ? student?.id : undefined, scope)
   const listPath = visit ? '/courses?from=overview' : '/courses'
+  const selected = readCourseLink(location.pathname, params)
+  const listKey = visit ?? menuKey
   const [options, setOptions] = useState(() => {
     try {
-      return visit
-        ? courseListOptions(history.state?.overviewCourses, visit)
-        : courseListOptions(JSON.parse(sessionStorage.getItem(menuKey) || '{}'))
+      const saved = history.state?.courseList
+      if (learner && (visit || saved?.visit === listKey)) {
+        return courseListOptions(saved, listKey)
+      }
+      return courseListOptions(JSON.parse(sessionStorage.getItem(menuKey) || '{}'))
     } catch {
       return courseListOptions(null)
     }
   })
   const { query, order } = options
+  const status = learner ? (options.status ?? 'all') : 'all'
   useEffect(() => {
-    try {
-      if (visit) {
-        history.replaceState({ ...history.state, overviewCourses: { visit, ...options } }, '')
-      } else sessionStorage.setItem(menuKey, JSON.stringify(options))
-    } catch {
-      /* optional */
+    // A detail page has no list controls. Do not overwrite the originating
+    // visit if a different selection is active when the user returns.
+    if (selected !== undefined) return
+    if (learner) {
+      try {
+        history.replaceState({ ...history.state, courseList: { visit: listKey, ...options } }, '')
+      } catch {
+        // A browser may throttle history writes during a fast search.
+      }
     }
-  }, [menuKey, visit, options])
+    if (!visit) {
+      try {
+        sessionStorage.setItem(menuKey, JSON.stringify(options))
+      } catch {
+        // History still works when the browser disables session storage.
+      }
+    }
+  }, [selected, learner, menuKey, visit, listKey, options])
   const setQuery = (query: string) => setOptions({ ...options, query })
   const teach = view === 'instructor'
-  const [creating, setCreating] = useState(() => teach && params.get('new') === '1')
+  const [creating, setCreating] = useState(
+    () => teach && selected === undefined && params.get('new') === '1',
+  )
   useEffect(() => {
     if (creating && location.search === '?new=1')
       history.replaceState(history.state, '', '/courses')
@@ -166,8 +184,6 @@ export function Courses() {
     }
     setArchived(value)
   }
-  const [status, setStatus] = useState('all')
-  const selected = params.get('course') ?? location.pathname.split('/courses/')[1]
   const courses = catalog.courses.filter(
     (c) => !!c.archived === archived && (!learner || student?.courseIds.includes(c.id)),
   )
@@ -176,12 +192,16 @@ export function Courses() {
   ]
   const term = terms.includes(options.term) ? options.term : ''
   const found = (teach ? catalog.courses : courses).find((c) => c.id === selected)
-  if (selected && !found)
+  if (selected !== undefined && !found)
     return (
       <div className="acPages panel">
         <h2>Course unavailable</h2>
-        <p className="acNote">This section is archived, removed or outside your enrollments.</p>
-        <button className="btn" onClick={() => navigate(listPath)}>
+        <p className="acNote">
+          {selected === null
+            ? 'This link does not identify a single course. Choose a section from the course list.'
+            : 'This section is archived, removed or outside your enrollments.'}
+        </p>
+        <button className="btn" onClick={() => navigate(listPath, 'course-list')}>
           Back to courses
         </button>
       </div>
@@ -221,9 +241,7 @@ export function Courses() {
         learner ? student : undefined,
       ),
     )
-    .sort(
-      (a, b) => Number(pinned(b.course)) - Number(pinned(a.course)) || compareCourses(a, b, order),
-    )
+    .sort((a, b) => compareCourses(a, b, order, pinned))
     .filter(
       (s) =>
         status === 'all' ||
@@ -314,7 +332,7 @@ export function Courses() {
           <select
             aria-label="Course status"
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
+            onChange={(e) => setOptions(courseListOptions({ ...options, status: e.target.value }))}
           >
             <option value="all">Any status</option>
             <option value="open">With open tasks</option>
@@ -351,7 +369,6 @@ export function Courses() {
             onClick={() => {
               if (!archived) setCourseId('all')
               setOptions({ query: '', term: '', order: 'default' })
-              setStatus('all')
             }}
           >
             Reset filters
@@ -366,7 +383,7 @@ export function Courses() {
               ? 'No archived courses.'
               : teach
                 ? 'Add a course or restore an archived section to get started.'
-                : 'No course enrollments yet.'}
+                : 'No active courses.'}
         </div>
       )}
       <div className="acGrid">
@@ -377,6 +394,7 @@ export function Courses() {
             onClick={() =>
               navigate(
                 '/courses?course=' + encodeURIComponent(c.id) + (visit ? '&from=overview' : ''),
+                'course-list',
               )
             }
           >
@@ -386,7 +404,13 @@ export function Courses() {
                 {c.code}
               </span>
               <span className="acSmall">
-                {pinned(c) && <Star size={15} fill="currentColor" />} Section {c.section}
+                {pinned(c) && (
+                  <>
+                    <Star size={15} fill="currentColor" aria-hidden="true" />
+                    <span className="acFavoriteLabel">Favorite</span>
+                  </>
+                )}
+                Section {c.section}
                 {c.semester ? ' · ' + termLabel(c) : ''}
               </span>
             </span>
@@ -488,7 +512,7 @@ function CoursePage({
       // The focus chip is temporary. Removing it should restore the student's
       // original selection, rather than leave an identical course filter behind.
       if (!includesCourse(scope, course.id)) setCourseId('all')
-    } else if (detailScope.ids.length <= 1) setCourseId(course.id)
+    } else if (!learner && detailScope.ids.length <= 1) setCourseId(course.id)
     // Preserve the target even if Back restores the link with a different shared filter.
     if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
       navigate(
@@ -498,10 +522,9 @@ function CoursePage({
   }
   const canGrade = view === 'instructor' && !course.archived
   const inspect = (taskId: string) => open('/gradebook?task=' + encodeURIComponent(taskId))
-  const history = tasks
-    .map((t) => ({ task: t, scores: grades.filter((g) => g.taskId === t.id).map((g) => g.pct) }))
-    .filter((t) => t.scores.length)
-    .slice(-6)
+  const history = recentResults(summary, !!learner)
+  const [resultId, setResultId] = useState<string>()
+  const selectedResult = history.find(({ task }) => task.id === resultId) ?? history.at(-1)
   const sections = learner
     ? [
         { title: 'Open tasks', items: active },
@@ -510,7 +533,7 @@ function CoursePage({
     : [{ title: 'Assessment results', items: [...tasks].reverse() }]
   return (
     <div className="acPages">
-      <button className="acLink acBack" onClick={() => navigate(listPath)}>
+      <button className="acLink acBack" onClick={() => navigate(listPath, 'course-list')}>
         <ChevronLeft size={16} /> Back to courses
       </button>
       <div className="pageHead">
@@ -605,36 +628,38 @@ function CoursePage({
           Average of recorded percentages. Ungraded work is excluded.
         </p>
         {history.length > 1 && (
-          <div className="acResultHistory" role="group" aria-label="Recent graded assessments">
-            {history.map(({ task, scores }) => {
-              const value = averageGrade(scores)
-              const label = task.title + ' · ' + taskDescription(task, data.tasks) + ' · ' + value
-              const bar = (
-                <>
-                  <strong>{value}</strong>
-                  <span className="acTrack">
-                    <i style={{ width: value }} />
-                  </span>
-                  <span>{format(task.due, 'MMM d')}</span>
-                </>
-              )
-              return canGrade ? (
-                <button
-                  className="crHistory"
-                  key={task.id}
-                  aria-label={'Review grades for ' + label}
-                  title={label}
-                  onClick={() => inspect(task.id)}
-                >
-                  {bar}
-                </button>
-              ) : (
-                <div key={task.id} aria-label={label} title={label}>
-                  {bar}
-                </div>
-              )
-            })}
-          </div>
+          <>
+            {!canGrade && <p className="acNote">Select a result to see assessment details.</p>}
+            <div className="acResultHistory" role="group" aria-label="Recent graded assessments">
+              {history.map(({ task, value, width }) => {
+                const label = task.title + ' · ' + taskDescription(task, data.tasks) + ' · ' + value
+                return (
+                  <button
+                    type="button"
+                    className="crHistory"
+                    key={task.id}
+                    aria-label={canGrade ? 'Review grades for ' + label : label}
+                    aria-pressed={canGrade ? undefined : selectedResult?.task.id === task.id}
+                    title={label}
+                    onClick={() => (canGrade ? inspect(task.id) : setResultId(task.id))}
+                  >
+                    <strong>{value}</strong>
+                    <span className="acTrack">
+                      <i style={{ width: width + '%' }} />
+                    </span>
+                    <span>{format(task.due, 'MMM d, yyyy')}</span>
+                  </button>
+                )
+              })}
+            </div>
+            {!canGrade && selectedResult && (
+              <p className="crResultDetails" role="status" aria-atomic="true">
+                <strong>{selectedResult.task.title}</strong>
+                {' · ' + taskDescription(selectedResult.task, data.tasks) + ' · '}
+                <strong>{selectedResult.value}</strong>
+              </p>
+            )}
+          </>
         )}
         {view === 'instructor' && (
           <Performance
@@ -698,7 +723,7 @@ function CoursePage({
                     )}
                     <span className="acSmall">
                       {t.kind} ·{' '}
-                      {canGrade || qualifier ? taskDescription(t, data.tasks) : dateLabel(t.due)}
+                      {canGrade || qualifier ? taskDescription(t, data.tasks) : taskDeadline(t)}
                       {learner && overdue ? ' · Overdue' : ''}
                     </span>
                     {canGrade && (
@@ -719,7 +744,7 @@ function CoursePage({
                       <button
                         className="acLink"
                         aria-label={'Plan study time for ' + t.title + qualifier}
-                        onClick={() => open('/planner?new=1&task=' + encodeURIComponent(t.id))}
+                        onClick={() => navigate('/planner?new=1&task=' + encodeURIComponent(t.id))}
                       >
                         <CalendarPlus size={16} /> Plan
                       </button>

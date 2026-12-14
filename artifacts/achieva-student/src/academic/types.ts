@@ -164,7 +164,7 @@ export type Workspace = State & {
   inboxRequest: <T>(path: string, options?: { signal?: AbortSignal; body?: unknown }) => Promise<T>
   save: (update: (draft: Data) => void, message?: string) => Promise<boolean>
   busy: boolean
-  navigate: (path: string, mode?: 'opt-in-roster') => void
+  navigate: (path: string, mode?: 'opt-in-roster' | 'course-list') => void
   notify: (message: string) => void
   switchView: (view: View, studentId?: string) => void
 }

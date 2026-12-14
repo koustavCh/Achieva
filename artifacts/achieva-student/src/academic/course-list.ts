@@ -71,6 +71,26 @@ export function overviewCourseVisit(
     : undefined
 }
 
+// A detail link must name one section. Never pick the first of competing IDs.
+export function readCourseLink(pathname: string, params: URLSearchParams) {
+  const ids = params.getAll('course')
+  if (pathname.startsWith('/courses/') && pathname !== '/courses/') {
+    try {
+      ids.push(decodeURIComponent(pathname.slice('/courses/'.length)))
+    } catch {
+      return null
+    }
+  }
+  if (!ids.length) return undefined
+  return ids.length === 1 && /^[a-zA-Z0-9_.:-]{1,128}$/.test(ids[0]) && !params.has('new')
+    ? ids[0]
+    : null
+}
+
+function courseStatus(value: unknown) {
+  return value === 'open' || value === 'finished' || value === 'favorites' ? value : 'all'
+}
+
 export function courseListOptions(saved: unknown, visit?: string) {
   const record = (saved && typeof saved === 'object' ? saved : {}) as Record<string, unknown>
   const options = visit && record.visit !== visit ? {} : record
@@ -78,7 +98,9 @@ export function courseListOptions(saved: unknown, visit?: string) {
     typeof options.order === 'string' && Object.hasOwn(courseOrders, options.order)
       ? (options.order as CourseOrder)
       : 'default'
+  const status = courseStatus(options.status)
   return {
+    ...(status !== 'all' && { status }),
     term: typeof options.term === 'string' ? options.term : '',
     query: typeof options.query === 'string' ? options.query : '',
     order,
@@ -110,10 +132,15 @@ export function courseMatches(c: Course, query: string) {
   return remaining.split(' ').every((word) => fields.includes(word))
 }
 
-export function compareCourses(a: CourseSummary, b: CourseSummary, order: CourseOrder) {
+export function compareCourses(
+  a: CourseSummary,
+  b: CourseSummary,
+  order: CourseOrder,
+  pinned?: (course: Course) => boolean,
+) {
   const x = a.course,
     y = b.course
-  if (order === 'default') return 0
+  if (order === 'default') return pinned ? Number(pinned(y)) - Number(pinned(x)) : 0
   let difference = 0
   if (order === 'latest') difference = termOrder(y) - termOrder(x)
   if (order === 'highest' || order === 'lowest') {

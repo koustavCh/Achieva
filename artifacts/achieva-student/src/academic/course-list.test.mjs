@@ -5,6 +5,7 @@ import {
   compareCourses,
   courseSummary,
   courseListOptions,
+  readCourseLink,
   overviewCourseVisit,
 } from './course-list.ts'
 import { unrestricted } from './course-scope.ts'
@@ -198,4 +199,62 @@ test('Overview preserves its course scope independently of previous Courses sear
   assert.deepEqual(courseListOptions(saved, overviewCourseVisit(params, 't', scope)), fresh)
   assert.deepEqual(courseListOptions(saved, overviewCourseVisit(params, 's', unrestricted)), fresh)
   assert.deepEqual(courseListOptions({ visit, query: {}, term: 4, order: 'invalid' }, visit), fresh)
+})
+
+test('course detail URLs identify exactly one record or return to the list safely', () => {
+  function read(address) {
+    const url = new URL(address, 'https://example.test')
+    return readCourseLink(url.pathname, url.searchParams)
+  }
+  for (const path of ['/courses', '/courses/', '/courses?from=overview', '/courses?new=1'])
+    assert.equal(read(path), undefined)
+  for (const path of [
+    '/courses/cs-301',
+    '/courses?course=cs-301',
+    '/courses/%63s-301?from=overview',
+  ])
+    assert.equal(read(path), 'cs-301')
+  for (const path of [
+    '/courses?course=a&course=b',
+    '/courses?course=a&%63ourse=a',
+    '/courses?course=&course=a',
+    '/courses?course=',
+    '/courses/a?course=b',
+    '/courses/a?course=a',
+    '/courses/a?new=1',
+    '/courses?new=1&course=a',
+    '/courses/a%2Fb',
+    '/courses/a/b',
+    '/courses/%ZZ',
+  ])
+    assert.equal(read(path), null, path)
+})
+
+test('per-visit filters restore status, search, semester and order only in the right list', () => {
+  for (const status of ['open', 'finished', 'favorites']) {
+    const choices = { query: 'CS', term: 'Fall 2026', order: 'highest', status }
+    const saved = { visit: 's1', ...choices }
+    assert.deepEqual(courseListOptions(saved, 's1'), choices)
+    assert.deepEqual(courseListOptions(saved, 's2'), courseListOptions(null))
+    assert.deepEqual(courseListOptions(choices), choices)
+  }
+  for (const status of [false, 'invalid', 'all', null, ['open']]) {
+    assert.deepEqual(courseListOptions({ status }), courseListOptions(null))
+  }
+})
+
+test('only the default order promotes favorites, preserving explicit orders and ungraded placement', () => {
+  const high = courseSummary(data, c, { ids: ['a', 'b'], match: 'all' })
+  const low = { ...high, course: { ...c, code: 'Z', id: 'z', name: 'Z', instructor: 'Z' }, mean: 5 }
+  const empty = { ...low, mean: null }
+  const favorite = (course) => course.id === 'z'
+  assert.ok(compareCourses(high, low, 'default', favorite) > 0)
+  assert.equal(compareCourses(high, low, 'default'), 0)
+  for (const order of ['highest', 'lowest', 'name', 'teacher', 'latest', 'code']) {
+    assert.equal(compareCourses(high, low, order, favorite), compareCourses(high, low, order))
+  }
+  assert.ok(compareCourses(high, low, 'highest', favorite) < 0)
+  for (const order of ['highest', 'lowest']) {
+    assert.ok(compareCourses(high, empty, order, favorite) < 0)
+  }
 })

@@ -145,6 +145,14 @@
     border-color 0.18s,
     box-shadow 0.18s;
 }
+.acFavoriteLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .acCourse:hover {
   border-color: #a3b2f2;
   box-shadow: 0 5px 18px #233d8a0b;
@@ -365,9 +373,14 @@
 .acResultHistory {
   margin-top: 1.35rem;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.75rem), 1fr));
   gap: 1.25rem;
   font-size: 0.875rem;
+}
+@media (max-width: 55rem) {
+  .acResultHistory {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(6.75rem, 28%)), 1fr));
+  }
 }
 .acResultHistory .acTrack {
   margin: 0.4rem 0;
@@ -500,10 +513,33 @@
   min-width: 0;
   border-radius: 5px;
 }
-.crHistory:hover {
+.crHistory:hover,
+.crHistory:focus-visible {
   background: #f5f8ff;
   box-shadow: 0 0 0 6px #f5f8ff;
   color: var(--blue);
+}
+.crHistory[aria-pressed='true'] {
+  background: #edf1ff;
+  box-shadow:
+    0 0 0 5px #edf1ff,
+    0 0 0 6px var(--blue);
+  color: var(--blue);
+}
+.crHistory:focus-visible {
+  outline-color: #203996;
+  outline-offset: 7px;
+}
+.crResultDetails {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.crResultDetails strong {
+  color: var(--ink);
 }
 .acPages .acLink.crAssessment {
   font-size: 0.955rem;

@@ -812,7 +812,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     const timer = setTimeout(() => setToast(''), 4200)
     return () => clearTimeout(timer)
   }, [toast])
-  function navigate(p: string, mode?: 'opt-in-roster') {
+  function navigate(p: string, mode?: Parameters<Workspace['navigate']>[1]) {
     if (newWorkspaceEntry(p, current())) {
       if (p === route) setVisit((v) => v + 1)
       if (mode === 'opt-in-roster' && view === 'instructor' && p === '/students') {
@@ -820,6 +820,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         history.replaceState({ ...history.state, optInVisit: trip.emails }, '')
         history.pushState({ optInVisit: trip.students }, '', p)
         setScope(unrestricted)
+      } else if (mode === 'course-list' && view === 'student') {
+        // Carry only this list's filters between a card and its Back button.
+        // The original list keeps its own snapshot for browser Back and Forward.
+        history.pushState({ courseList: history.state?.courseList }, '', p)
       } else {
         history.pushState({}, '', p)
       }

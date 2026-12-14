@@ -49,6 +49,14 @@ In **Courses**, search by course, instructor, section, room or term. Use **Add c
 - Open an assessment for its Gradebook records. Use the risk link to inspect the corresponding signals. Counts of students with open high risk are distinct people, who may each have several signals.
 - **Compare courses** and the section breakdown use the selected population. CSV reports contain aggregate results and assessment references, without individual student records. Optional assessment weights must total 100%. Weighted analysis combines category means, redistributing weight proportionally among graded categories with positive weights. Stored scores, the standard average and the risk model stay unchanged.
 
+### Student Courses
+
+In **Courses**, choose a semester, status or order. **Default order** puts favorites first. Each explicit sort applies to the entire list, including favorites. **Back to courses** and browser Back restore the search, semester, status and order for that visit. A fresh **My courses** visit from Overview starts with the shared course selection and leaves the usual Courses list alone.
+
+- **Plan** opens the editor for the selected task without changing the shared course selection. Closing the draft keeps the previous selection. Saving a plan adds study time and leaves the task open.
+- Select an assessment in **Recent graded assessments** by tapping, clicking or pressing Enter or Space to read its title, deadline, points and result. Deadlines include the year. Scores that would round to 70% from below or above have the same <70% or >70% labels as the task rows. Bar lengths use unrounded percentages.
+- If there are no active courses, archived sections stay hidden. A link with more than one course identifier opens a message with **Back to courses** so the student can choose the intended section.
+
 ## Compare courses and sort students
 
 Open **All courses** and check one or more sections. Changes appear immediately. **Done** closes the menu. With two or more courses checked, staff can choose **Any selected course** for everyone enrolled in at least one, or **All selected courses** to require every checked course. **All courses** restores the unrestricted view. Each role and each student has a separate selection in the current browser tab. Filters persist across page navigation and refreshes. A workspace search for someone or something outside the selection clears the filter to reveal that result.
