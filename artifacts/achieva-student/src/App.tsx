@@ -7,6 +7,7 @@ import {
   postHeaders,
   signOut,
 } from './academic/profile-client'
+import { readWorkspaceChoices, saveWorkspaceChoices } from './academic/workspace-selection'
 import { activeWorkspace } from './academic/course-records'
 import { workspaceUpdate } from './academic/workspace-update'
 import { announceWorkspaceSave, watchWorkspaceUpdates } from './academic/workspace-sync'
@@ -17,6 +18,7 @@ import {
   optInReturnScope,
   searchTask,
   searchResults,
+  type SearchTarget,
 } from './academic/workspace-navigation'
 import { useCallback, useEffect, useState, useMemo, useRef, useLayoutEffect } from 'react'
 import {
@@ -85,13 +87,10 @@ const nav: Record<View, Nav[]> = {
     ['/alerts', 'Alerts', Bell],
   ],
 }
-type SearchEntry = {
+type SearchEntry = SearchTarget & {
   url: string
-  label: string
   Icon: typeof BookOpen
-  email?: string
   description?: string
-  keywords?: string
 }
 const searchBatch = 20
 const roleLabels = { instructor: 'Instructor', student: 'Student' }
@@ -211,11 +210,12 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
   const entries = useMemo<SearchEntry[]>(() => {
     if (dialog !== 'search') return []
     const courses = data.courses.filter((c) => !personal || student?.courseIds.includes(c.id))
-    const codes = new Map(courses.map((c) => [c.id, c.code]))
+    const byId = new Map(courses.map((c) => [c.id, c]))
     return [
       ...nav[view].map(([url, label, Icon]) => ({ url, label, Icon })),
       ...courses.map((c) => ({
-        url: '/courses?course=' + c.id,
+        url: '/courses?course=' + encodeURIComponent(c.id),
+        course: c,
         label: c.code + ' · ' + c.name,
         Icon: BookOpen,
       })),
@@ -232,7 +232,8 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
         .sort((a, b) => b.due.localeCompare(a.due))
         .map((t) => ({
           url: teach ? '/gradebook?task=' + t.id : '/risk?task=' + t.id,
-          ...searchTask(t, data.tasks, codes.get(t.courseId) ?? t.courseId),
+          course: byId.get(t.courseId),
+          ...searchTask(t, data.tasks, byId.get(t.courseId)?.code ?? t.courseId),
           Icon: ClipboardList,
         })),
     ]
@@ -582,23 +583,6 @@ export default function App() {
   return <WorkspaceSession key={token} token={token} leave={leave} />
 }
 
-// Preview choices are optional. React state remains authoritative if storage
-// is blocked, unavailable or full.
-function readChoice(key: string) {
-  try {
-    return sessionStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-function storeChoice(key: string, value: string) {
-  try {
-    sessionStorage.setItem(key, value)
-  } catch {
-    /* use the current tab state */
-  }
-}
-
 function sessionNotice(status: number) {
   return status === 403
     ? 'The sample student is no longer available. Sign in as Instructor to review the roster.'
@@ -611,22 +595,10 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const [visit, setVisit] = useState(0)
   const [conflict, setConflict] = useState('')
   const [revision, setRevision] = useState(0)
-  const [preview, setPreview] = useState(() => readChoice('ach-view') === 'student')
+  const [preview, setPreview] = useState(false)
   const view: View = state?.profile.role === 'student' || preview ? 'student' : 'instructor'
-  const [activeId, setActive] = useState(() => readChoice('ach-student') || '')
-  const [filters, setFilters] = useState<Record<string, CourseScope>>(() => {
-    let stored: Record<string, CourseScope> = {}
-    try {
-      const raw: unknown = JSON.parse(sessionStorage.getItem('ach-course-filters') || '{}')
-      if (raw && typeof raw === 'object' && !Array.isArray(raw))
-        stored = raw as Record<string, CourseScope>
-    } catch {
-      /* The current history entry can still restore a roster visit on reload. */
-    }
-    const entry = history.state?.optInVisit
-    const restored = optInReturnScope(entry?.id, entry)
-    return restored ? { ...stored, instructor: restored } : stored
-  })
+  const [activeId, setActive] = useState('')
+  const [filters, setFilters] = useState<Record<string, CourseScope>>({})
   const [toast, setToast] = useState(''),
     [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -720,7 +692,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     optInVisit.current = entry?.id
     if (entry?.id) {
       // Remember changes made on either side, without storing recipient checks or drafts.
-      history.replaceState({ ...history.state, optInVisit: { id: entry.id, scope } }, '')
+      try {
+        history.replaceState({ ...history.state, optInVisit: { id: entry.id, scope } }, '')
+      } catch {
+        setConflict('The browser could not remember this visit. Check the course filter on return.')
+      }
     }
   }, [route, visit, view, scope, !!state])
   function setScope(next: CourseScope) {
@@ -732,13 +708,6 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   function setCourseId(id: string) {
     setScope(id === 'all' ? unrestricted : { ids: [id], match: 'any' })
   }
-  useEffect(() => {
-    try {
-      sessionStorage.setItem('ach-course-filters', JSON.stringify(filters))
-    } catch {
-      /* Use in-memory selections when storage is full. */
-    }
-  }, [filters])
   async function load() {
     try {
       const res = await fetch('/api/state', { cache: 'no-store', headers: profileHeaders(token) })
@@ -753,16 +722,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             : 'The workspace could not be loaded. Please retry.',
         )
       const loaded: State = await res.json()
-      if (
-        loaded.profile.role === 'instructor' &&
-        preview &&
-        !activeId &&
-        loaded.data.students.length
-      ) {
-        // Pin the default even for tabs opened before the selection was persisted.
-        const first = loaded.data.students[0].id
-        storeChoice('ach-student', first)
-        setActive(first)
+      if (!state) {
+        const choices = readWorkspaceChoices(loaded)
+        setPreview(choices.preview)
+        setActive(choices.activeId)
+        setFilters(choices.filters)
       }
       setState(loaded)
       tick(Date.now())
@@ -781,6 +745,20 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       setRoute(address)
     }
   }, [route, view, !!state])
+  // Refresh the current entry on navigation (including Back and Forward),
+  // before any child can act on an old selection after a reload.
+  useLayoutEffect(() => {
+    if (!profile) return
+    const saved = saveWorkspaceChoices(
+      profile,
+      { preview, activeId, filters },
+      storedProfile() === token,
+    )
+    if (!saved)
+      setConflict(
+        'The browser could not remember your selections. Sign in again after reloading and check the student and courses before editing.',
+      )
+  }, [profile, preview, activeId, filters, route, visit, token])
   useEffect(() => {
     if (!state) return
     const expiresAt = state.profile.expiresAt
@@ -815,17 +793,20 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   function navigate(p: string, mode?: Parameters<Workspace['navigate']>[1]) {
     if (newWorkspaceEntry(p, current())) {
       if (p === route) setVisit((v) => v + 1)
+      // Preserve a quota fallback even if the browser reloads before React commits the visit.
+      const checkpoint = history.state?.workspaceSelection
+      const carry = checkpoint ? { workspaceSelection: checkpoint } : {}
       if (mode === 'opt-in-roster' && view === 'instructor' && p === '/students') {
         const trip = optInEntries(scope)
         history.replaceState({ ...history.state, optInVisit: trip.emails }, '')
-        history.pushState({ optInVisit: trip.students }, '', p)
+        history.pushState({ ...carry, optInVisit: trip.students }, '', p)
         setScope(unrestricted)
       } else if (mode === 'course-list' && view === 'student') {
         // Carry only this list's filters between a card and its Back button.
         // The original list keeps its own snapshot for browser Back and Forward.
-        history.pushState({ courseList: history.state?.courseList }, '', p)
+        history.pushState({ ...carry, courseList: history.state?.courseList }, '', p)
       } else {
-        history.pushState({}, '', p)
+        history.pushState(carry, '', p)
       }
     }
     setRoute(current())
@@ -836,10 +817,8 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     if (role === 'student' && !sid && !activeId) sid = state?.data.students[0]?.id
     if (sid) {
       setConflict('')
-      storeChoice('ach-student', sid)
       setActive(sid)
     }
-    storeChoice('ach-view', role)
     setPreview(role === 'student')
     navigate('/')
   }

@@ -55,7 +55,7 @@ export function taskResults(
     if (when === 'future' && time <= end) return false
     if (!query) return true
     const course = sections.get(t.courseId)
-    return !!course && matchesCourseQuery(course, query, t.title + ' ' + t.kind)
+    return !!course && matchesCourseQuery(course, query, t.title + ' ' + t.kind, t.title)
   })
   return matches.sort((a, b) => {
     const delta = due(a) - due(b)

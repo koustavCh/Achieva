@@ -2,6 +2,7 @@ import {
   kinds,
   isAssigned,
   rawMeanGrade,
+  reportedMean,
   roundGrade,
   type Risk,
   type Course,
@@ -96,7 +97,15 @@ export function weightedMean(groups: { weight: number; mean: number | null }[]) 
       used += g.weight
       total += g.weight * g.mean
     }
-  return used ? total / used : null
+  if (!used) return null
+  const mean = total / used
+  if (Math.abs(mean - 70) > 3 * Number.EPSILON * 70) return mean
+  // Around the cutoff, sum deviations from 70 to keep fractional weights
+  // from turning an exact 70% into a spurious <70% or >70% label.
+  let deviation = 0
+  for (const g of groups)
+    if (g.mean !== null && g.weight > 0) deviation += g.weight * (g.mean - 70)
+  return 70 + deviation / used
 }
 export function percent(v: number | null) {
   return v === null ? '—' : roundGrade(v).toFixed(1) + '%'
@@ -158,7 +167,7 @@ export function reportRows(
     graded,
     assigned,
     assigned ? roundGrade((100 * graded) / assigned) : null,
-    avg === null ? null : roundGrade(avg),
+    reportedMean(avg),
     high,
     weight,
     maxPoints,

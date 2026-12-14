@@ -34,7 +34,7 @@ import {
 import { MODEL_INFO, riskPercent } from './risk'
 import { earned, RiskExplanation, SavedEstimate } from './RiskExplanation'
 import { taskQualifier } from './task-details'
-import { matchesCourseQuery } from './course-identity'
+import { hasCourseQualifier, matchesCourseQuery } from './course-identity'
 import { searchTask, taskTerms } from './workspace-navigation'
 import {
   deadlineOptions,
@@ -318,6 +318,7 @@ export function Signals() {
   }
   const needle = searchKey(query)
   const terms = taskTerms(query)
+  const structured = hasCourseQualifier(needle)
   const studentOptions = useMemo(() => {
     if (isStudent || studentId !== null) return []
     const ids = new Set(
@@ -352,8 +353,10 @@ export function Signals() {
       (deadline === 'all' ||
         matchesDeadline(Date.parse(row.task.due), row.state === 'Open', now, deadline)) &&
       (isStudent
-        ? matchesCourseQuery(row.subject, terms, row.search)
-        : row.search.includes(needle)),
+        ? matchesCourseQuery(row.subject, terms, row.search, taskTerms(row.task.title))
+        : structured
+          ? matchesCourseQuery(row.subject, needle, row.search, row.task.title)
+          : row.search.includes(needle)),
   )
   const matching = sortSignals(
     filtered.filter((row) => !level.length || level.includes(row.risk.level)),

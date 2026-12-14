@@ -1,4 +1,4 @@
-import { kinds, meanGrade, type Kind, type Task } from './types.ts'
+import { kinds, rawMeanGrade, reportedMean, type Kind, type Task } from './types.ts'
 
 export const trendStyles = {
   Quiz: { label: 'Quizzes', color: '#405ff2' },
@@ -36,7 +36,8 @@ export function gradeTrends(grades: Mark[], weeks: number, now: number) {
     const point = {
       name: last.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
     } as Point
-    for (const kind of kinds) point[trendStyles[kind].label] = meanGrade(current.get(kind) ?? [])
+    for (const kind of kinds)
+      point[trendStyles[kind].label] = reportedMean(rawMeanGrade(current.get(kind) ?? []))
     return point
   })
 }

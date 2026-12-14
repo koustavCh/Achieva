@@ -1,5 +1,6 @@
 import {
   isAssigned,
+  meanLabel,
   rawScore,
   roundGrade,
   type Data,
@@ -7,6 +8,10 @@ import {
   type Risk,
   type Task,
 } from './types.ts'
+
+function averageText(value: number) {
+  return meanLabel(value).replace(/\.0%$/, '%')
+}
 
 export const MODEL_INFO =
   'This logistic regression estimates the chance of scoring below 70% on a single task. It uses earlier grades in that course, recent changes, task type and nearby open work. It was fitted to synthetic examples and has not been validated on real student outcomes.'
@@ -90,21 +95,21 @@ function estimate(studentId: string, task: Task, h: History, nearby: number): Ri
   const probability = 1 / (1 + Math.exp(-logit))
   const reasons = [
     n
-      ? roundGrade(sum / n) +
-        '% average across ' +
+      ? averageText(sum / n) +
+        ' average across ' +
         n +
         ' earlier course grade' +
         (n === 1 ? '' : 's') +
         '. Adjusted average ' +
-        roundGrade(adjusted) +
-        '%.'
+        averageText(adjusted) +
+        '.'
       : 'No earlier course grades. The starting average is 80%.',
     older
       ? 'The latest deadline group averaged ' +
-        roundGrade(lastSum / lastN) +
-        '%. The earlier average was ' +
-        roundGrade((sum - lastSum) / older) +
-        '%.'
+        averageText(lastSum / lastN) +
+        '. The earlier average was ' +
+        averageText((sum - lastSum) / older) +
+        '.'
       : 'Trend starts after two different graded deadlines.',
     (nearby || 'No') +
       ' other open ' +

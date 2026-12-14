@@ -1,6 +1,7 @@
+import { matchesCourseQuery } from './course-identity.ts'
 import { searchKey } from './student-identity.ts'
 import { taskDescription } from './task-details.ts'
-import { localInput, type Task, type View } from './types.ts'
+import { localInput, type Course, type Task, type View } from './types.ts'
 import { unrestricted, type CourseScope } from './course-scope.ts'
 
 // Only the opt-in shortcut deliberately changes courses while navigating.
@@ -69,22 +70,27 @@ export function searchTask(task: Task, tasks: readonly Task[], code: string) {
   // the displayed description, including a duplicate task's short reference.
   const day = localInput(new Date(task.due)).slice(0, 10)
   const keywords = taskTerms([label, description, day].join(' '))
-  return { label, description, keywords }
+  return { label, description, keywords, title: taskTerms(task.title) }
 }
 
-export function searchResults<T extends { label: string; email?: string; keywords?: string }>(
-  entries: T[],
-  query: string,
-  limit: number,
-) {
+export type SearchTarget = {
+  label: string
+  email?: string
+  keywords?: string
+  course?: Course
+  title?: string
+}
+
+export function searchResults<T extends SearchTarget>(entries: T[], query: string, limit: number) {
   const needle = searchKey(query)
-  const words = taskTerms(needle).split(' ')
+  const terms = taskTerms(needle)
+  const words = terms.split(' ')
   const matches = needle
-    ? entries.filter(({ label, email, keywords }) =>
-        keywords
-          ? words.every((word) => keywords.includes(word))
-          : searchKey(label).includes(needle) || (email && searchKey(email).includes(needle)),
-      )
+    ? entries.filter(({ label, email, keywords, course, title }) => {
+        if (course) return matchesCourseQuery(course, keywords ? terms : needle, keywords ?? '', title)
+        if (keywords) return words.every((word) => keywords.includes(word))
+        return searchKey(label).includes(needle) || (email && searchKey(email).includes(needle))
+      })
     : entries
   return { total: matches.length, shown: matches.slice(0, limit) }
 }

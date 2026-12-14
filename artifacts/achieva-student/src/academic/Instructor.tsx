@@ -33,7 +33,7 @@ import {
 import { matchesStudent, includesCourse } from './course-scope'
 import { studentLabel } from './student-identity'
 import { normalizedEmail, validEmail, hasEmailConsent } from './student-email'
-import { rosterRows } from './roster'
+import { hiddenByFilters, rosterRows, studentGradeScope } from './roster'
 import { readSort, StudentSort } from './StudentSort'
 import { CourseFilter } from './CourseFilter'
 import { clearTaskReads, dropEnrollment, resetEnrollment } from './enrollment'
@@ -54,6 +54,7 @@ import {
   taskScopeSummary,
 } from './task-details'
 import {
+  awaitingGrade,
   eligibleGradeChoices,
   gradeTaskLabels,
   gradeScope,
@@ -323,8 +324,18 @@ function Confirm({ info, close }: { info: Confirmation; close: () => void }) {
     </Modal>
   )
 }
-function StudentEditor({ original, close }: { original?: Student; close: () => void }) {
-  const { data, catalog, courseId, save, busy, emailConfigured } = useWorkspace()
+function StudentEditor({
+  original,
+  close,
+  search,
+  onSaved,
+}: {
+  original?: Student
+  close: () => void
+  search: string
+  onSaved: (student: Student) => void
+}) {
+  const { data, catalog, courseId, scope, save, busy, emailConfigured } = useWorkspace()
   const [record, setRecord] = useState<Student>(
     () =>
       original ?? {
@@ -339,6 +350,7 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
   const [error, setError] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [includePast, setIncludePast] = useState(false)
+  const hidden = hiddenByFilters(record, scope, search)
   const added = record.courseIds.filter((c) => !original?.courseIds.includes(c))
   const now = Date.now()
   const past = data.tasks.filter(
@@ -382,7 +394,10 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
       },
       original ? 'Student updated' : 'Student added',
     )
-    if (ok) close()
+    if (ok) {
+      onSaved(student)
+      close()
+    }
   }
   return (
     <Modal title={original ? 'Edit student' : 'Add student'} onClose={close}>
@@ -463,6 +478,11 @@ function StudentEditor({ original, close }: { original?: Student; close: () => v
             </label>
           ))}
         </fieldset>
+        {hidden && record.courseIds.length > 0 && (
+          <p className="insHelp insEnrollment" role="status">
+            This student will be saved but hidden by {hidden}. You can clear filters after saving.
+          </p>
+        )}
         {added.length > 0 && (
           <div className="insEnrollment">
             <label className="insCheck">
@@ -553,17 +573,15 @@ function StudentSummary({
   edit: () => void
   gradebook: () => void
 }) {
-  const { data, risks, switchView, catalog } = useWorkspace()
+  const { data, risks, switchView, catalog, scope } = useWorkspace()
+  const { courses, selected, total, count } = studentGradeScope(data, s, scope)
   return (
     <Modal title="Student overview" onClose={close}>
       <div className="insForm">
         <Identity student={s} />
         <p className="insHelp">
           {s.year} ·{' '}
-          {labelCount(
-            data.courses.filter((c) => s.courseIds.includes(c.id)).length,
-            'active course',
-          )}{' '}
+          {labelCount(courses.length, 'active course')}{' '}
           · Risk email{' '}
           {!validEmail(s.email)
             ? 'off · Correct the email address'
@@ -572,48 +590,53 @@ function StudentSummary({
               : 'off'}
         </p>
         <div>
-          {data.courses
-            .filter((c) => s.courseIds.includes(c.id))
-            .map((c) => {
-              const tasks = data.tasks.filter((t) => t.courseId === c.id && isAssigned(s, t))
-              const scores = data.grades
-                .filter((g) => g.studentId === s.id && tasks.some((t) => t.id === g.taskId))
-                .map((g) =>
-                  rawScore(
-                    g,
-                    tasks.find((t) => t.id === g.taskId)!,
-                  ),
-                )
-              const high = risks.filter(
-                (r) =>
-                  r.studentId === s.id &&
-                  r.level === 'High' &&
-                  tasks.some((t) => t.id === r.taskId) &&
-                  !data.grades.some((g) => g.studentId === s.id && g.taskId === r.taskId) &&
-                  !data.completed[s.id]?.includes(r.taskId),
+          {courses.map((c) => {
+            const tasks = data.tasks.filter((t) => t.courseId === c.id && isAssigned(s, t))
+            const scores = data.grades
+              .filter((g) => g.studentId === s.id && tasks.some((t) => t.id === g.taskId))
+              .map((g) =>
+                rawScore(
+                  g,
+                  tasks.find((t) => t.id === g.taskId)!,
+                ),
               )
-              return (
-                <div className="insBreakdown" key={c.id}>
-                  <div>
-                    <strong>
-                      {c.code} · {c.name}
-                    </strong>
-                    <small>
-                      {scores.length} of {tasks.length} graded
-                      {high.length ? ' · ' + high.length + ' open high-risk' : ''}
-                    </small>
-                    {s.enrolledAt?.[c.id] && (
-                      <small>Tasks due from {dateLabel(s.enrolledAt[c.id])}</small>
-                    )}
-                  </div>
-                  <b>{averageGrade(scores)}</b>
+            const high = risks.filter(
+              (r) =>
+                r.studentId === s.id &&
+                r.level === 'High' &&
+                tasks.some((t) => t.id === r.taskId) &&
+                !data.grades.some((g) => g.studentId === s.id && g.taskId === r.taskId) &&
+                !data.completed[s.id]?.includes(r.taskId),
+            )
+            return (
+              <div className="insBreakdown" key={c.id}>
+                <div>
+                  <strong>
+                    {c.code} · {c.name}
+                  </strong>
+                  <small>
+                    {scores.length} of {tasks.length} graded
+                    {high.length ? ' · ' + high.length + ' open high-risk' : ''}
+                  </small>
+                  {s.enrolledAt?.[c.id] && (
+                    <small>Tasks due from {dateLabel(s.enrolledAt[c.id])}</small>
+                  )}
                 </div>
-              )
-            })}
+                <b>{averageGrade(scores)}</b>
+              </div>
+            )
+          })}
         </div>
         {catalog.courses.some((c) => c.archived && s.courseIds.includes(c.id)) && (
           <p className="insHelp">
             Archived enrollments are available under Courses → Archived courses.
+          </p>
+        )}
+        {scope.ids.length > 0 && (
+          <p className="insHelp insEnrollment">
+            This overview includes all active courses ({labelCount(total, 'grade')}).{' '}
+            <strong>View grades</strong> keeps your course filter and opens {labelCount(count, 'grade')}
+            {' '}for {selected.map((c) => c.code).join(', ')}.
           </p>
         )}
         <div className="insRow">
@@ -657,6 +680,9 @@ export function Students() {
   const [sort, setSort] = useState(readSort)
   const [edit, setEdit] = useState<Student | 'new'>()
   const [summary, setSummary] = useState<Student>()
+  const [savedId, setSavedId] = useState('')
+  const saved = savedId && data.students.find((s) => s.id === savedId)
+  const hidden = saved && hiddenByFilters(saved, scope, search)
   const [confirm, setConfirm] = useState<Confirmation>()
   const linked = readStudentLink(query(), data.students)
   const blocked = linked === null || (!!linked && !matchesStudent(scope, linked))
@@ -673,7 +699,10 @@ export function Students() {
   )
   const { rows, nav } = usePage(visible, JSON.stringify([filterKey, sort]), 'students')
   const selection = useSelection(visible.map((v) => v.s.id))
-  useEffect(() => selection.clear(), [filterKey])
+  useEffect(() => {
+    selection.clear()
+    setSavedId('')
+  }, [filterKey])
   const labels = new Map(rows.map(({ s }) => [s.id, studentLabel(s, data.students)]))
   const showRisk = sort.levels.some((l) => l.field === 'risk')
   const showUngraded = sort.levels.some((l) => l.field === 'ungraded')
@@ -803,6 +832,12 @@ export function Students() {
             </button>
           )}
         </div>
+        {saved && hidden && (
+          <p role="status" className="insSavedNotice">
+            <strong>{studentLabel(saved, data.students)}</strong> was saved but is hidden by {hidden}.
+            {' '}Use Clear filters to show this student.
+          </p>
+        )}
         {canEdit && (
           <SelectionBar
             count={selection.selected.length}
@@ -957,6 +992,8 @@ export function Students() {
       {edit && canEdit && (
         <StudentEditor
           original={edit === 'new' ? undefined : edit}
+          search={search}
+          onSaved={(s) => setSavedId(s.id)}
           close={() => setEdit(undefined)}
         />
       )}
@@ -1326,6 +1363,9 @@ function GradeEditor({
           <p className="insHelp">
             No students in this view were enrolled by the deadline. Choose another task.
           </p>
+        )}
+        {student && task && awaitingGrade(data, student.id, task.id, current) && (
+          <p className="insHelp insEnrollment">Student marked complete. Awaiting your grade.</p>
         )}
         {current && (
           <div className="insHelp">
@@ -1962,6 +2002,9 @@ export function Gradebook() {
                                   {courseLabel(t.courseId)} · {t.kind}
                                   {taskQualifier(t, data.tasks)}
                                 </small>
+                                {awaitingGrade(data, s.id, t.id, g) && (
+                                  <small className="insCompleted">Student marked complete</small>
+                                )}
                               </td>
                               <td>{dateLabel(t.due)}</td>
                               <td>{g ? g.points + ' / ' + t.maxPoints : '—'}</td>

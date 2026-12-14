@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChartNoAxesColumn, Download, SlidersHorizontal } from 'lucide-react'
 import { Modal, useWorkspace } from './workspace'
-import { kinds, type Course } from './types'
+import { kinds, meanLabel, type Course } from './types'
 import { termLabel } from './course-identity'
 import type { CourseSummary } from './course-list'
 import {
@@ -154,7 +154,7 @@ export function CompareCourses({
                       <td>
                         {s.avg}
                         <small>
-                          {r.weighted !== null ? 'Weighted ' + percent(r.weighted) : ''}
+                          {r.weighted !== null ? 'Weighted ' + meanLabel(r.weighted) : ''}
                         </small>
                       </td>
                       <td>
@@ -227,7 +227,7 @@ export function Performance({
           )}
           {c.weights && (
             <span>
-              Weighted average <b>{percent(r.weighted)}</b>
+              Weighted average <b>{meanLabel(r.weighted)}</b>
             </span>
           )}
         </div>
@@ -268,7 +268,7 @@ export function Performance({
                 <span className="acTrack">
                   <i style={{ width: percent(b.mean ?? 0) }} />
                 </span>
-                <b>{percent(b.mean)}</b>
+                <b>{meanLabel(b.mean)}</b>
                 {c.weights && <small>{b.weight}% weight</small>}
               </div>
             ))}

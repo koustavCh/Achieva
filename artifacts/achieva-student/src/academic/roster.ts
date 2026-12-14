@@ -65,6 +65,31 @@ function byStudentTask<T extends { studentId: string; taskId: string }>(records:
   return rows
 }
 
+// Use the same eligibility rules for the roster, enrollment feedback and
+// the explanation shown before opening this student's Gradebook.
+export function rosterSearch(s: Student, search: string) {
+  return searchKey([s.name, s.email, s.year].join(' ')).includes(searchKey(search))
+}
+
+export function hiddenByFilters(s: Student, scope: CourseScope, search: string) {
+  const byCourse = !matchesStudent(scope, s)
+  const bySearch = !rosterSearch(s, search)
+  if (!byCourse) return bySearch ? 'the current search' : ''
+  const courses = scope.match === 'all' ? 'the “All” course filter' : 'the course filter'
+  return bySearch ? courses + ' and the current search' : courses
+}
+
+export function studentGradeScope(data: Data, s: Student, scope: CourseScope) {
+  const courses = data.courses.filter((course) => s.courseIds.includes(course.id))
+  const selected = courses.filter((course) => includesCourse(scope, course.id))
+  const assigned = new Map(
+    data.tasks.filter((task) => isAssigned(s, task)).map((task) => [task.id, task.courseId]),
+  )
+  const recorded = data.grades.filter((g) => g.studentId === s.id && assigned.has(g.taskId))
+  const grades = recorded.filter((g) => includesCourse(scope, assigned.get(g.taskId)!))
+  return { courses, selected, total: recorded.length, count: grades.length }
+}
+
 export function rosterRows(
   data: Data,
   risks: Risk[],
@@ -79,7 +104,7 @@ export function rosterRows(
   const rows: RosterRow[] = []
   for (const s of data.students) {
     if (!matchesStudent(scope, s)) continue
-    if (!searchKey([s.name, s.email, s.year].join(' ')).includes(needle)) continue
+    if (!rosterSearch(s, needle)) continue
     const values: number[] = []
     const byCourse = new Map<string, number[]>()
     for (const cid of s.courseIds) if (includesCourse(scope, cid)) byCourse.set(cid, [])

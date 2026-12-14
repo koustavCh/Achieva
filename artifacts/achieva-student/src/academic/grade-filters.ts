@@ -5,6 +5,17 @@ import { signalTaskLabels } from './signal-task-labels.ts'
 import { searchKey } from './student-identity.ts'
 import { matchesTaskReference } from './task-details.ts'
 
+// Completion is reported by the student. Only an instructor score changes
+// the grade filter and the points shown in the Gradebook.
+export function awaitingGrade(
+  data: Pick<Data, 'completed'>,
+  studentId: string,
+  taskId: string,
+  grade?: Grade,
+) {
+  return !grade && !!data.completed[studentId]?.includes(taskId)
+}
+
 export const grading = ['Graded', 'Ungraded'] as const
 export const deadlines = ['Upcoming', 'Due today', 'Past due'] as const
 export type GradeStatus = (typeof grading)[number] | (typeof deadlines)[number]

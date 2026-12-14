@@ -10,28 +10,81 @@ export const sectionNumber = (section: string) => key(section).replace(/^0+(?=\d
 export function sectionKey(c: Course) {
   return JSON.stringify([key(c.code), sectionNumber(c.section), termLabel(c)])
 }
-// Match the actual section even when the compact display code omits it. A section
-// number must not match part of a course code, deadline, or another section.
-export function matchesCourseQuery(c: Course, input: string, extra: string) {
-  if (!input) return true
-  const code = searchKey(c.code.split(' · Section ')[0])
-  const term = input === code || input.startsWith(code + ' ') ? input.slice(code.length) : input
-  const sections = /(?:^|\s)(?:section|sec)\s+(\S+)/g
-  for (const part of term.matchAll(sections)) {
-    if (sectionNumber(part[1]) !== sectionNumber(c.section)) return false
+// Search the stored identity, regardless of whether the current viewer sees a
+// short code or a full label. Separators used by the UI aren't search terms.
+const plain = (value: string) => searchKey(value.replace(/·/g, ' '))
+const termPattern = /\b(?:winter|spring|summer|fall) \d{4}\b/
+export function hasCourseQualifier(value: string) {
+  return /(?:^| )(?:section|sec) /.test(value) || termPattern.test(value)
+}
+export function matchesCourseQuery(c: Course, input: string, extra: string, title = '') {
+  let query = plain(input)
+  if (!query) return true
+  const code = plain(c.code.split(' · Section ')[0])
+  const compact = code.replace(/ /g, '')
+  const text = plain(title)
+  // "Read Section 2" and "Fall 2025 review" are literal titles, even when
+  // this student's section or semester is different. Also allow a full
+  // course label alongside a title, retaining any explicit course filters.
+  const name = plain(c.name)
+  if (query === text || query === name) return true
+  const codes = [code, compact]
+  const startsWithCode = (value: string) =>
+    codes.some((prefix) => value === prefix || value.startsWith(prefix + ' '))
+  // A pasted task label has the title first. Isolate it before interpreting
+  // the course label, so “Section 2 · CS 301 · Section 01” keeps its meaning.
+  if (text && query.startsWith(text + ' ')) {
+    const rest = query.slice(text.length + 1)
+    if (startsWithCode(rest)) query = rest
   }
-  for (const part of term.matchAll(/\b(winter|spring|summer|fall)\s+(\d{4})\b/g)) {
-    if (part[0] !== searchKey(termLabel(c))) return false
+  // While typing a bare code, partial matches are useful. Once the user
+  // appends an explicit section, CS 301 must no longer match CS 3010.
+  const qualified = query.match(/^(.+?) (?:sec|section) /)
+  if (qualified) {
+    const prefix = qualified[1]!.replace(/ /g, '')
+    if (prefix !== compact && compact.startsWith(prefix)) return false
   }
-  const fields = searchKey(
-    [c.code, c.name, termLabel(c), 'Section ' + c.section, code.replace(/\s/g, ''), extra].join(
-      ' ',
-    ),
-  )
-  return term
-    .replace(sections, ' ')
-    .split(' ')
-    .every((word) => fields.includes(word))
+  for (const prefix of codes) {
+    if (query === prefix) return true
+    if (query.startsWith(prefix + ' ')) {
+      query = query.slice(prefix.length + 1)
+      break
+    }
+  }
+  // Do not consume a standalone section or semester in a course-first
+  // query as a title. A sibling task can be named exactly “Fall 2026”.
+  for (const literal of [text, name]) {
+    if (!hasCourseQualifier(literal) || literal.match(termPattern)?.[0] === literal) continue
+    const isSection = /^(?:section|sec) /.test(literal)
+    if (query === literal && !isSection) return true
+    if (query.endsWith(' ' + literal)) {
+      const before = query.slice(0, -literal.length - 1)
+      if (!isSection || /^(?:section|sec) /.test(before)) query = before
+      break
+    }
+  }
+  const term = searchKey(termLabel(c))
+  for (const [label] of query.matchAll(new RegExp(termPattern, 'g'))) {
+    if (label !== term) return false
+  }
+  const words = query.split(' ')
+  const section = plain(c.section || '')
+  const fields = plain([code, compact, c.name, termLabel(c), 'Section', section, extra].join(' '))
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if ((word === 'section' || word === 'sec') && i + 1 < words.length) {
+      // Consume the complete section, including internal spaces. Never use
+      // arbitrary date, point or course-code digits for a section match.
+      const count = section.split(' ').length
+      const candidate = words.slice(i + 1, i + count + 1).join(' ')
+      if (!section) return false
+      if (sectionNumber(candidate) === sectionNumber(section)) i += count
+      else if (sectionNumber(words[i + 1]!) === sectionNumber(section)) i++
+      else return false
+      if (/^\d+$/.test(words[i + 1] ?? '') && /[a-z]$/i.test(section)) return false
+    } else if (!fields.includes(word)) return false
+  }
+  return true
 }
 export function identityProblem(c: Course, courses: Course[]) {
   if (

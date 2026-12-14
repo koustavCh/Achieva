@@ -32,6 +32,7 @@ import { setPlanDone } from './plan-actions'
 import { gradeEntryHint, pastDueTasks, percentShares, upcomingTasks } from './overview-data'
 import {
   averageGrade,
+  meanLabel,
   kinds,
   type Kind,
   isAssigned,
@@ -360,7 +361,7 @@ function Chart({ grades }: { grades: ReturnType<typeof useOverview>['grades'] })
               <Tooltip
                 isAnimationActive={false}
                 labelFormatter={(v) => 'Week ending ' + v}
-                formatter={(v: number) => v + '%'}
+                formatter={(v: number) => (Number.isInteger(v) ? v + '%' : meanLabel(v))}
                 contentStyle={{
                   border: '1px solid #e2e6ee',
                   borderRadius: 13,

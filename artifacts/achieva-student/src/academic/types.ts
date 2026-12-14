@@ -259,7 +259,26 @@ export function meanGrade(scores: readonly number[]) {
   return mean === null ? null : roundGrade(mean)
 }
 
+// Keep numeric chart points and CSV cells on the same side of the academic
+// target as the unrounded mean. This is a display rule only, never a risk input.
+export function reportedMean(value: number | null) {
+  if (value === null) return null
+  const rounded = roundGrade(value)
+  if (rounded !== 70 || value === 70) return rounded
+  // Suppress floating-point noise such as 70.00999999999999 in numeric exports.
+  const clean = Number(value.toPrecision(15))
+  return clean === 70 ? value : clean
+}
+
+export function meanLabel(value: number | null) {
+  const shown = reportedMean(value)
+  if (shown === null) return '—'
+  if (shown === 70 || roundGrade(shown) !== 70) return shown.toFixed(1) + '%'
+  const hundredths = roundGrade(shown * 10) / 10
+  if (hundredths === 70) return shown < 70 ? '<70%' : '>70%'
+  return hundredths.toFixed(2) + '%'
+}
+
 export function averageGrade(scores: readonly number[]) {
-  const value = meanGrade(scores)
-  return value === null ? '—' : value.toFixed(1) + '%'
+  return meanLabel(rawMeanGrade(scores))
 }
