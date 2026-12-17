@@ -61,6 +61,7 @@ export function saveSeries(
   starts: Date[],
   originals: Plan[],
   alert?: SeriesAlert,
+  draftId: (key: string) => string = id,
 ): void {
   if (
     !starts.length ||
@@ -69,14 +70,14 @@ export function saveSeries(
   ) {
     throw new Error('The sessions changed. Please reopen this plan.')
   }
-  const seriesId = !originals.length && starts.length > 1 ? id() : undefined
+  const seriesId = !originals.length && starts.length > 1 ? draftId('series') : undefined
   // Prepare all dates before changing any saved records.
   const changes = starts.map((start, index) => {
     const prior = originals[index]
     const old = prior && linkedReminder(d, prior)
     const plan: Plan = {
       ...template,
-      id: prior?.id ?? (index === 0 ? template.id : id()),
+      id: prior?.id ?? (index === 0 ? template.id : draftId('session:' + index)),
       start: start.toISOString(),
       done: prior?.done ?? false,
     }
@@ -100,5 +101,5 @@ export function saveSeries(
       },
     }
   })
-  for (const { plan, reminder } of changes) savePlan(d, plan, reminder)
+  for (const { plan, reminder } of changes) savePlan(d, plan, reminder, draftId)
 }

@@ -14,6 +14,7 @@ export function sectionKey(c: Course) {
 // short code or a full label. Separators used by the UI aren't search terms.
 const plain = (value: string) => searchKey(value.replace(/·/g, ' '))
 const termPattern = /\b(?:winter|spring|summer|fall) \d{4}\b/
+const numericCode = /^\d+(?::\d+)*[\p{L}.-]*$/u
 export function hasCourseQualifier(value: string) {
   const query = plain(value)
   return /(?:^| )(?:section|sec) /.test(query) || termPattern.test(query)
@@ -36,7 +37,8 @@ export function matchesCourseQuery(c: Course, input: string, extra: string, titl
   // the course label, so “Section 2 · CS 301 · Section 01” keeps its meaning.
   if (text && query.startsWith(text + ' ')) {
     const rest = query.slice(text.length + 1)
-    if (startsWithCode(rest)) query = rest
+    if (startsWithCode(rest) || (numericCode.test(rest.split(' ')[0]!) && hasCourseQualifier(rest)))
+      query = rest
   }
   // Keep explicit field boundaries from copied labels. In particular, the
   // "A" in Section 01 A must not come from Algorithms in Section 01.
@@ -54,7 +56,8 @@ export function matchesCourseQuery(c: Course, input: string, extra: string, titl
   // filter. Real codes such as SEC 101 still match the code loop below.
   if (qualified && !/^(?:section|sec) /.test(qualified[1]!)) {
     const prefix = key(qualified[1]!)
-    const codeLike = /^[\p{L}.-]+ ?\d+[\p{L}\d.-]*$/u.test(qualified[1]!)
+    const codeLike =
+      /^[\p{L}.-]+ ?\d+[\p{L}\d.:-]*(?: \d+)*$/u.test(qualified[1]!) || numericCode.test(prefix)
     if (prefix !== compact && (codeLike || compact.startsWith(prefix) || copied)) return false
   }
   for (const prefix of codes) {

@@ -1,3 +1,4 @@
+import { legacyAlertId } from '../src/academic/task-alert'
 import { validTemplate } from '../src/academic/mail-template'
 import { weightsValid } from '../src/academic/course-report'
 import { meetingProblem } from '../src/academic/class-meetings'
@@ -35,6 +36,13 @@ function text(value: unknown, limit = 160): value is string {
 
 function identifier(id: unknown): id is string {
   return typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(id) && !(id in Object.prototype)
+}
+
+// A tab opened on an earlier version can still post an indistinguishable
+// read or unread action. Stop the whole save rather than guessing the pair.
+export function requireCurrentAlertId(id: unknown) {
+  if (typeof id === 'string' && legacyAlertId(id))
+    throw new Problem('Alert identifiers changed. Reload the page and review the alerts before saving.')
 }
 
 export { validEmail }
@@ -85,6 +93,7 @@ export function validate(value: unknown, previous?: Data): asserts value is Data
     dismissed.every((v) => text(v, 300)),
     'Invalid dismissed alerts.',
   )
+  if (previous) dismissed.forEach(requireCurrentAlertId)
   check(
     data.mailTemplate === undefined || validTemplate(data.mailTemplate),
     'Invalid reminder template.',

@@ -106,11 +106,10 @@ export function sessionDetails(plans: Plan[], courses: Map<string, string>) {
     const title = searchKey(p.title)
     counts.set(title, (counts.get(title) ?? 0) + 1)
   }
-  return (plan: Plan, force = false) => {
+  return (plan: Plan, force = false, includeCourse = true) => {
     if (!force && counts.get(searchKey(plan.title)) === 1) return ''
     return (
-      (courses.get(plan.courseId) ?? plan.courseId) +
-      ' · ' +
+      (includeCourse ? (courses.get(plan.courseId) ?? plan.courseId) + ' · ' : '') +
       sessionWhen(plan.start) +
       ' · ' +
       plan.minutes +

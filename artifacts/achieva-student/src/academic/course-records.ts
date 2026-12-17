@@ -20,9 +20,24 @@ export function removeEmptyCourse(data: Data, id: string) {
     if (!data.mailCourses.length) data.emailEnabled = false
   }
   data.courses = data.courses.filter((c) => c.id !== id)
-  for (const k of Object.keys(data.preferences)) {
-    if (k.endsWith(':favorite:' + id) || k.endsWith(':circle:' + id)) delete data.preferences[k]
+  // Legacy course IDs can contain the preference separator. Delete only
+  // exact keys for this course and keep any shared by a surviving enrollment.
+  const remove = new Set<string>()
+  for (const student of data.students) {
+    for (const field of [':favorite:', ':circle:']) {
+      const key = student.id + field + id
+      if (Object.hasOwn(data.preferences, key)) remove.add(key)
+    }
   }
+  if (!remove.size) return
+  for (const student of data.students) {
+    remove.delete(student.id + ':target')
+    for (const courseId of student.courseIds) {
+      remove.delete(student.id + ':favorite:' + courseId)
+      remove.delete(student.id + ':circle:' + courseId)
+    }
+  }
+  for (const key of remove) delete data.preferences[key]
 }
 
 // Only project the records used for display. Saves always start from the full snapshot.

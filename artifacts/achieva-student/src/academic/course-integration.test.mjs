@@ -24,6 +24,7 @@ const hooks = registerHooks({
 })
 const { applyChanges } = await import('../../server/changes.ts')
 const { validate } = await import('../../server/validation.ts')
+const { studentData } = await import('../../server/student-access.ts')
 hooks.deregister()
 
 const now = Date.parse('2027-03-18T12:00:00Z')
@@ -278,4 +279,64 @@ test('task creation only suggests active sections matching a selected student', 
   assert.equal(gradebook(remaining, unrestricted, 'student=Ava').defaultTaskCourse, undefined)
   assert.equal(gradebook(remaining, unrestricted, 'student=Bo').defaultTaskCourse, undefined)
   assert.equal(gradebook(remaining, unrestricted, '').defaultTaskCourse, 'other')
+})
+
+for (const kind of ['circle', 'favorite']) {
+  test('removing an empty course preserves a longer legacy course ID with ' + kind, () => {
+    const data = sample()
+    const other = 'lab:' + kind + ':bio'
+    data.courses.push(
+      { ...data.courses[1], id: 'bio', section: '03' },
+      { ...data.courses[1], id: other, section: '04' },
+    )
+    data.students[0].courseIds.push(other)
+    for (const field of ['circle', 'favorite']) {
+      data.preferences['Ava:' + field + ':' + other] = 'yes'
+      data.preferences['Bo:' + field + ':bio'] = 'yes'
+    }
+    validate(data)
+    const before = studentData(data, 'Ava').preferences
+    assert.equal(before['Ava:' + kind + ':' + other], 'yes')
+    const result = save(data, (d) => removeEmptyCourse(d, 'bio'))
+    assert.deepEqual(studentData(result, 'Ava').preferences, before)
+    assert.equal(result.preferences['Bo:circle:bio'], undefined)
+    assert.equal(result.preferences['Bo:favorite:bio'], undefined)
+    assert.deepEqual(result.preferences, before)
+  })
+}
+
+test('an enrolled preference survives a second possible owner on an empty course', () => {
+  const data = sample()
+  const other = 'lab:circle:bio'
+  data.courses.push(
+    { ...data.courses[1], id: 'bio', section: '03' },
+    { ...data.courses[1], id: other, section: '04', archived: true },
+  )
+  data.students[0].courseIds.push(other)
+  data.students.push({ ...data.students[0], id: 'Ava:favorite:lab', email: 'lab@example.org', courseIds: ['fall'] })
+  const key = 'Ava:favorite:' + other
+  data.preferences[key] = 'yes'
+  validate(data)
+  const result = save(data, (d) => removeEmptyCourse(d, 'bio'))
+  assert.equal(result.preferences[key], 'yes')
+  const restored = save(result, (d) => { d.courses.find((c) => c.id === other).archived = false })
+  assert.equal(studentData(restored, 'Ava').preferences[key], 'yes')
+})
+
+test('deleting the legacy course target preserves both longer learner IDs and weekly goals', () => {
+  const data = sample()
+  data.courses.push({ ...data.courses[1], id: 'target', section: '03' })
+  const learners = ['Ava:favorite', 'Ava:circle']
+  for (const [index, id] of learners.entries()) {
+    data.students.push({
+      ...data.students[0],
+      id,
+      email: 'student' + index + '@example.org',
+      courseIds: ['spring'],
+    })
+    data.preferences[id + ':target'] = '20'
+  }
+  validate(data)
+  const result = save(data, (d) => removeEmptyCourse(d, 'target'))
+  for (const id of learners) assert.equal(studentData(result, id).preferences[id + ':target'], '20')
 })

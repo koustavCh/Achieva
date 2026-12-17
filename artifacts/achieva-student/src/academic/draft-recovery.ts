@@ -15,7 +15,7 @@ type StudyDraft = {
 
 // Only a normal editor can opt in. A stale deletion, confirmation, delivery
 // or toggle must be started again from the refreshed records.
-export type Draft = { kind: 'record' } | { kind: 'goal'; key: string } | StudyDraft
+export type Draft = { kind: 'record' } | { kind: 'goal'; key: string; onReview?: () => void } | StudyDraft
 
 // A fresh server response can serialize an equivalent record in a different
 // field order. Only the small set of records used by the editor needs sorting.
@@ -136,10 +136,21 @@ export function canKeepDraft(draft: Draft, before: State, fresh: State) {
     }
   }
 
+  if (draft.kind === 'goal') {
+    const learner = a.students.find((s) => s.id + ':target' === draft.key)
+    if (!learner || (profile.role === 'student' && learner.id !== profile.studentId)) return false
+    // Room, name, schedule and grading details don't affect the weekly hours.
+    // Keep the existing roster, section and task lifecycle guards.
+    const sections = (data: Data) => data.courses.map((c) => [c.id, !!c.archived])
+    const tasks = (data: Data) => data.tasks.map((t) => [t.id, t.courseId])
+    return same('students') && snapshot(sections(a)) === snapshot(sections(b)) &&
+      snapshot(tasks(a)) === snapshot(tasks(b)) &&
+      a.preferences[draft.key] === b.preferences[draft.key]
+  }
+
   // Older editors and multi-record forms need the full catalog check.
   if (!same('students') || !same('courses') || !same('tasks') || !same('mailTaskTitles'))
     return false
-  if (draft.kind === 'goal') return a.preferences[draft.key] === b.preferences[draft.key]
   if (draft.kind === 'study') {
     const { studentId, taskId } = draft
     if (!b.students.some((s) => s.id === studentId)) return false

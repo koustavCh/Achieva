@@ -11,6 +11,7 @@ import {
   CircleAlert,
 } from 'lucide-react'
 import { postHeaders } from './academic/profile-client'
+import { boundedRequest } from './academic/bounded-request'
 import './login.css'
 
 export function Login({ notice, onLogin }: { notice: string; onLogin: (token: string) => void }) {
@@ -19,6 +20,7 @@ export function Login({ notice, onLogin }: { notice: string; onLogin: (token: st
   const [visible, reveal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(notice)
+  const pending = useRef(false)
   const user = useRef<HTMLInputElement>(null)
   const secret = useRef<HTMLInputElement>(null)
   const account = userId.trim().toLowerCase()
@@ -31,23 +33,24 @@ export function Login({ notice, onLogin }: { notice: string; onLogin: (token: st
   }
   async function login(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || pending.current) return
     if (!account || !password) {
       setError(!account ? 'Enter your user ID.' : 'Enter your password.')
       if (!account) user.current?.focus()
       else secret.current?.focus()
       return
     }
+    pending.current = true
     setBusy(true)
     setError('')
     try {
-      const res = await fetch('/api/login', {
+      const { res, body } = await boundedRequest('/api/login', {
         method: 'POST',
         headers: postHeaders,
+        redirect: 'error',
         body: JSON.stringify({ userId: account, password }),
         cache: 'no-store',
       })
-      const body = await res.json()
       if (!res.ok || !body.token) {
         setError(body.error || 'Could not sign in. Please try again.')
         setPassword('')
@@ -57,8 +60,11 @@ export function Login({ notice, onLogin }: { notice: string; onLogin: (token: st
       }
       onLogin(body.token)
     } catch {
-      setError('Could not connect to Achieva. Please try again.')
+      setPassword('')
+      reveal(false)
+      setError('Sign-in could not be confirmed. Check your connection and try again.')
     } finally {
+      pending.current = false
       setBusy(false)
     }
   }

@@ -10,6 +10,7 @@ import {
   Search,
   Send,
 } from 'lucide-react'
+import { pauseAdvice } from './MailReview'
 import { Modal, useWorkspace } from './workspace'
 import {
   replySubject,
@@ -543,7 +544,7 @@ function Composer({
   editDraft: (draft?: Draft) => void
   onResult: (thread: Thread, accepted: boolean) => void
 }) {
-  const { inboxRequest, busy } = useWorkspace()
+  const { inboxRequest, busy, providerHold } = useWorkspace()
   const [review, setReview] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -602,12 +603,18 @@ function Composer({
         attempt: { body, to, requestId: original?.requestId ?? crypto.randomUUID() },
       })
     }
+    setError('')
     setReview(true)
   }
 
   async function send() {
-    if (!draft?.attempt || !body || !review || blocked || pending.current || busy) return
+    if (!draft?.attempt || !body || !review || blocked || pending.current || busy || providerHold) return
     if (draft.attempt.body !== body || draft.attempt.to !== to) return
+    if (original && original.requestId !== draft.attempt.requestId) {
+      setReview(false)
+      setError('A matching attempt appeared in this thread. Review the original reply before retrying.')
+      return
+    }
     const controller = new AbortController()
     pending.current = controller
     setSending(true)
@@ -635,15 +642,26 @@ function Composer({
       const accepted = thread.replies.some(
         (r) => r.requestId === attempt.requestId && r.to === attempt.to && r.body === attempt.body,
       )
+      // A second tab may already have reserved the same text under a different ID.
+      // Return to the draft so that review explicitly binds the original request.
+      const differentAttempt = thread.pending.some(
+        (r) => r.to === attempt.to && r.body === attempt.body && r.requestId !== attempt.requestId,
+      )
       if (
         accepted ||
+        differentAttempt ||
         thread.replyTo !== to ||
         thread.pending.some(
           (r) => (r.retryBlocked || r.payloadChanged) && r.requestId === attempt.requestId,
         )
       )
         setReview(false)
-      if (!accepted) setError(errorText(reason))
+      if (!accepted)
+        setError(
+          differentAttempt
+            ? 'A matching attempt appeared in this thread. Review the original reply before retrying.'
+            : errorText(reason),
+        )
       onResult(thread, accepted)
     } finally {
       pending.current = null
@@ -728,11 +746,12 @@ function Composer({
                 {error}
               </p>
             )}
+            {providerHold && <p role="status">{pauseAdvice(providerHold)}</p>}
             <div className="ibActions">
               <button className="btn" data-initial-focus disabled={sending} onClick={close}>
                 Edit reply
               </button>
-              <button className="btn primary" disabled={sending || busy} onClick={send}>
+              <button className="btn primary" disabled={sending || busy || !!providerHold} onClick={send}>
                 <Send size={16} aria-hidden />
                 {sending ? 'Sending…' : original ? 'Retry reply' : 'Send reply'}
               </button>

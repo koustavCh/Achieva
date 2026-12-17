@@ -1,3 +1,4 @@
+import { taskAlertId, upgradeAlertReads } from '../src/academic/task-alert'
 import { heldUntil, mailHold } from './mail-backoff'
 import { inbox, type InboxEnv } from './inbox'
 import { reconcileRiskReads, riskSnapshot } from '../src/academic/risk-reads'
@@ -62,8 +63,8 @@ function reopenRescheduledAlerts(before: Data, after: Data) {
     const prior = previous.get(task.id)
     if (prior === undefined || prior === Date.parse(task.due)) continue
     for (const student of after.students) {
-      dismissed.delete('due:' + student.id + ':' + task.id)
-      dismissed.delete('risk:' + student.id + ':' + task.id)
+      dismissed.delete(taskAlertId('due', student.id, task.id))
+      dismissed.delete(taskAlertId('risk', student.id, task.id))
     }
   }
   after.dismissed = after.dismissed.filter((key) => dismissed.has(key))
@@ -85,6 +86,7 @@ async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
     row = await readStored(env.DB, owner)
     if (!row) throw new Problem(conflict, 409)
   }
+  upgradeAlertReads(row.data)
   recoverInterrupted(row.mail)
   return row
 }
@@ -137,16 +139,25 @@ export async function handleApi(
     if (mailAction ? request.method !== 'POST' : !['GET', 'PUT'].includes(request.method)) {
       throw new Problem('Unsupported method.', 405)
     }
-    // Authenticate first. A quiet instructor tab only needs one small version
-    // read, even when the workspace spans multiple storage pages.
+    const emailConfigured = configured(env)
+    // A provider pause can change without a new workspace revision. Open mail
+    // editors can request just the pause, avoiding a full workspace transfer.
+    const providerStatus = async () => {
+      const until = await mailHold(env.DB)
+      return new Response(null, {
+        status: 204,
+        headers: until ? { ...headers, 'X-Achieva-Mail-Hold': String(until) } : headers,
+      })
+    }
+    if (!studentId && request.method === 'GET' && url.searchParams.get('mailStatus') === '1')
+      return await providerStatus()
     const since = request.method === 'GET' ? url.searchParams.get('since') : null
     if (!studentId && since && /^[1-9]\d*$/.test(since)) {
       const row = (await env.DB.prepare('SELECT version FROM workspaces WHERE owner_id = ?')
         .bind(userId)
         .first()) as { version: number } | null
-      if (row && since === String(row.version)) return new Response(null, { status: 204, headers })
+      if (row && since === String(row.version)) return await providerStatus()
     }
-    const emailConfigured = configured(env)
     const state = await read(env, userId)
     let usedBytes: number
     if (request.method === 'GET') {
@@ -245,6 +256,16 @@ export async function handleApi(
           body.data = applyChanges(state.data, body.changes)
         }
         validate(body.data, state.data)
+        // Older clients may reorder otherwise identical memberships. Only
+        // restore order after validating uniqueness and every course ID.
+        if (body.data.students !== state.data.students) {
+          const prior = new Map(state.data.students.map((s) => [s.id, s.courseIds]))
+          for (const student of body.data.students) {
+            const ids = prior.get(student.id)
+            if (ids && ids.length === student.courseIds.length && ids.every((id) => student.courseIds.includes(id)))
+              student.courseIds = ids
+          }
+        }
         recordPlanCompletions(state.data, body.data, now)
         rememberMailTitles(state.data, body.data)
         reopenRescheduledAlerts(state.data, body.data)
@@ -298,11 +319,13 @@ export async function handleApi(
         }
       }
     }
+    const providerHold = env.RESEND_API_KEY?.trim() ? await mailHold(env.DB) : undefined
     return Response.json(
       {
         ...state,
         profile,
-        mail: await verifiedMail(state.mail, env, emailConfigured ? await mailHold(env.DB) : undefined),
+        providerHold,
+        mail: await verifiedMail(state.mail, env, providerHold),
         emailConfigured,
         deliverySetup: deliverySetup(env, signedInEmail),
         ownerName,
@@ -324,6 +347,7 @@ export async function handleApi(
             ? headers
             : {
                 ...headers,
+                'X-Achieva-Mail-Hold': String(retryAfter),
                 'Retry-After': String(Math.max(0, Math.ceil((retryAfter - Date.now()) / 1000))),
               },
       },

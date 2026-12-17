@@ -28,6 +28,7 @@ type Options = {
   profile: Profile
   version: number
   editing: () => boolean
+  mailStatus?: (response: Response) => void
   apply: (updated: State) => void
   expired: (status: number) => void
   unavailable: () => void
@@ -52,10 +53,13 @@ export function watchWorkspaceUpdates(options: Options) {
   }
   async function check() {
     if (stopped || checking || document.hidden) return
-    if (options.editing()) return schedule(1500)
+    const editing = options.editing()
+    const mailStatus = options.profile.role === 'instructor' ? options.mailStatus : undefined
+    if (editing && !mailStatus) return schedule(1500)
     checking = true
     try {
-      const response = await fetch('/api/state?since=' + options.version, {
+      const query = editing ? 'mailStatus=1' : 'since=' + options.version
+      const response = await fetch('/api/state?' + query, {
         headers: profileHeaders(options.token),
         cache: 'no-store',
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
@@ -64,6 +68,7 @@ export function watchWorkspaceUpdates(options: Options) {
       if (response.status === 401 || response.status === 403) return options.expired(response.status)
       if (!response.ok) throw Error()
       if (response.status === 204) {
+        mailStatus?.(response)
         warned = false
         return
       }
@@ -83,7 +88,7 @@ export function watchWorkspaceUpdates(options: Options) {
             next.mail.length !== 0))
       )
         throw Error()
-      if (next.version <= options.version) return
+      if (editing || next.version <= options.version) return
       if (options.editing()) {
         again = true
         return

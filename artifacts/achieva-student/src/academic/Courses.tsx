@@ -511,15 +511,12 @@ function CoursePage({
     )
   }
   const open = (path: string) => {
-    if (learner && path.startsWith('/risk')) {
-      // The focus chip is temporary. Removing it should restore the student's
-      // original selection, rather than leave an identical course filter behind.
-      if (!includesCourse(scope, course.id)) setCourseId('all')
-    } else if (!learner && detailScope.ids.length <= 1) setCourseId(course.id)
+    if (!learner && detailScope.ids.length <= 1) setCourseId(course.id)
     // Preserve the target even if Back restores the link with a different shared filter.
     if (path.startsWith('/gradebook') || path.startsWith('/risk')) {
       navigate(
         path + (path.includes('?') ? '&' : '?') + 'focusCourse=' + encodeURIComponent(course.id),
+        learner && !includesCourse(scope, course.id) ? { temporaryCourse: course.id } : undefined,
       )
     } else navigate(path)
   }
@@ -818,7 +815,7 @@ function CoursePage({
 }
 
 export function Workload() {
-  const { data, student, scope, navigate, save, busy } = useWorkspace()
+  const { data, student, scope, navigate, save, busy, unconfirmedGoal } = useWorkspace()
   // Only the undated view follows the clock. Keep the local date across rerenders.
   const [query, setQuery] = useState(() => window.location.search)
   function chooseWeek(next?: Date) {
@@ -966,7 +963,7 @@ export function Workload() {
             onSubmit={async (e) => {
               e.preventDefault()
               const goal = String(new FormData(e.currentTarget).get('target'))
-              if (await saveWeeklyGoal(save, key, target, goal)) setEditing(false)
+              if (await saveWeeklyGoal(save, key, target, goal, unconfirmedGoal === key)) setEditing(false)
             }}
           >
             <p className="workloadHint">

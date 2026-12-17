@@ -1,8 +1,9 @@
+import { taskAlertId } from './task-alert.ts'
 import { calculateRisks } from './risk.ts'
 import type { Data, Risk } from './types.ts'
 import type { WorkspaceUpdate } from './workspace-update.ts'
 
-const key = (risk: Risk) => 'risk:' + risk.studentId + ':' + risk.taskId
+const key = (risk: Risk) => taskAlertId('risk', risk.studentId, risk.taskId)
 
 // Previously posted grades can become eligible at their deadlines while a tab
 // is asleep. Compare each read receipt with the current uninterrupted High

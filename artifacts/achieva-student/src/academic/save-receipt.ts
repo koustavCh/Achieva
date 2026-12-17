@@ -1,3 +1,4 @@
+import { taskAlertId } from './task-alert.ts'
 import { deliveryExclusion, mailPair, openHighRisks } from './mail-policy.ts'
 import { renderReminder } from './mail-template.ts'
 import { calculateRisks } from './risk.ts'
@@ -72,7 +73,7 @@ function sameMessage(before: State, preview: Mail, receipt: Mail) {
     return false
   const created = Date.parse(preview.createdAt)
   const start = riskIntervals(before.data, Date.parse(receipt.firstAttemptAt), preview.studentId)
-  return start.get('risk:' + preview.studentId + ':' + preview.taskId) === created
+  return start.get(taskAlertId('risk', preview.studentId, preview.taskId)) === created
 }
 
 // A grade can claim automatic reminders in the same write. Accept the second

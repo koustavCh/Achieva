@@ -8,8 +8,14 @@ export async function saveWeeklyGoal(
   key: string,
   target: number,
   goal: string,
+  unconfirmed = false,
 ) {
-  if (Number(goal) === target) return true
+  if (Number(goal) === target) {
+    // An earlier write may have committed. Ask the session to verify it,
+    // including when 14 was an implicit default with no stored preference.
+    if (unconfirmed) return save(() => {}, undefined, { kind: 'goal', key })
+    return true
+  }
   return save((data) => {
     data.preferences[key] = goal
   }, 'Study goal saved', { kind: 'goal', key })

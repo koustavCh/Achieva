@@ -53,6 +53,7 @@ import {
   dateLabel,
   isAssigned,
   kinds,
+  localInput,
   type Risk,
   type Mail,
   type Student,
@@ -193,10 +194,15 @@ export function Signals() {
     return ids.length > 1 ? '' : (ids[0] ?? null)
   })
   const focus = data.courses.find((c) => c.id === focusId)
+  const scopeKey = JSON.stringify([scope.match, scope.ids])
+  // Only the originating Student visit can temporarily show an enrolled course
+  // outside the shared filter. A pasted link still requires a matching selection.
+  const temporary = !!focus && initial.temporaryCourse === focus.id && initial.scopeKey === scopeKey
+  const riskScope = temporary ? { ids: [focus.id], match: 'any' as const } : scope
   const unavailable = signalFocus(
     focusId,
     data.courses.filter((c) => !isStudent || student?.courseIds.includes(c.id)).map((c) => c.id),
-    scope,
+    riskScope,
   ).outside
   const [status, setStatus] = useState(initial.status)
   const [deadline, setDeadline] = useState(initial.deadline)
@@ -206,7 +212,6 @@ export function Signals() {
   const [query, setQuery] = useState(initial.query)
   const [sort, setSort] = useState(initial.sort)
   const [openFirst, setOpenFirst] = useState(initial.openFirst)
-  const scopeKey = JSON.stringify([scope.match, scope.ids])
   const filterKey = JSON.stringify([
     scopeKey,
     query,
@@ -250,6 +255,7 @@ export function Signals() {
     const riskList = {
       viewer,
       scopeKey,
+      temporaryCourse: temporary ? focusId : null,
       query,
       students,
       kind,
@@ -265,6 +271,7 @@ export function Signals() {
   }, [
     viewer,
     scopeKey,
+    temporary,
     query,
     students,
     kind,
@@ -327,7 +334,7 @@ export function Signals() {
     task: taskFilter,
     blocked,
     outside,
-  } = signalLink(data, scope, studentId, taskId, focus?.id ?? '', isStudent ? student : undefined)
+  } = signalLink(data, riskScope, studentId, taskId, focus?.id ?? '', isStudent ? student : undefined)
   const clearLink = (...keys: ('student' | 'task' | 'focusCourse')[]) => {
     const url = new URL(window.location.href)
     for (const key of keys) {
@@ -341,6 +348,10 @@ export function Signals() {
   const needle = searchKey(query)
   const terms = taskTerms(query)
   const structured = hasCourseQualifier(needle)
+  // Keep the existing Instructor name and email search, and also accept a
+  // pasted deadline in the same format shown in the table and Details.
+  const copiedDeadline = /\b[a-z]{3}-\d{2}\b|\b\d{2}:\d{2}(?:am|pm)\b/.test(terms)
+  const localDay = /^\d{4}-\d{2}-\d{2}$/.test(terms)
   const studentOptions = useMemo(() => {
     if (isStudent || studentId !== null) return []
     const ids = new Set(
@@ -363,9 +374,9 @@ export function Signals() {
   const missing = students.length - studentOptions.filter((o) => selectedStudents.has(o.id)).length
   const availableRows = rows.filter(
     (row) =>
-      includesCourse(scope, row.subject.id) &&
+      includesCourse(riskScope, row.subject.id) &&
       (!focus || row.subject.id === focus.id) &&
-      matchesStudent(scope, row.who) &&
+      matchesStudent(riskScope, row.who) &&
       (studentId === null || row.who.id === studentId) &&
       (taskId === null || row.task.id === taskId),
   )
@@ -378,7 +389,9 @@ export function Signals() {
         ? matchesCourseQuery(row.subject, terms, row.search, taskTerms(row.task.title))
         : structured
           ? matchesCourseQuery(row.subject, needle, row.search, row.task.title)
-          : row.search.includes(needle)),
+          : row.search.includes(needle) ||
+            (localDay && localInput(new Date(row.task.due)).startsWith(terms)) ||
+            (copiedDeadline && taskTerms(taskLabel(row.task).due).includes(terms))),
   )
   const matching = sortSignals(
     filtered.filter((row) => !level.length || level.includes(row.risk.level)),
@@ -579,6 +592,7 @@ export function Signals() {
                 <X size={14} aria-label="Remove course focus" />
               </button>
             )}
+            {temporary && <small>Remove this focus to return to your selected courses.</small>}
             {studentFilter && (
               <button onClick={() => clearLink('student')}>
                 {personLabel(studentFilter)}

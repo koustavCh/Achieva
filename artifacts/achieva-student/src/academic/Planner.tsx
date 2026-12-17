@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   AlarmClock,
   SlidersHorizontal,
@@ -184,6 +184,13 @@ function suggestedTitle(task: Task) {
   return text.slice(0, cut.index).trimEnd()
 }
 
+// A custom title can mention multiple assignments. Only the exact suggested
+// wording already identifies the linked assignment by its full name.
+function linkedTitle(title: string, task: Task, qualifier: string) {
+  if (title !== 'Study for ' + task.title) return ' · Task ' + task.title
+  return qualifier ? '' : ' · Linked task'
+}
+
 function EditItem({ student, editor, close }: EditorProps) {
   const { save, data, scope, setCourseId, busy, catalog } = useWorkspace()
   const zone = deviceZone()
@@ -243,6 +250,14 @@ function EditItem({ student, editor, close }: EditorProps) {
   const noun = planMode ? 'study plan' : 'alert'
   const sid = student.id
   const [itemKey] = useState(() => editor.item?.id ?? id())
+  // If both the save response and verification read disappear, a retry must
+  // propose the same records. Keep generated IDs only for this open editor.
+  const draftIds = useRef(new Map<string, string>())
+  function draftId(key: string) {
+    const ids = draftIds.current
+    if (!ids.has(key)) ids.set(key, id())
+    return ids.get(key)!
+  }
   const at = new Date(time.instant)
   const when = Number.isFinite(+at) ? localInput(at) : time.input
   const repeated = repeatedTimes(at)
@@ -306,7 +321,7 @@ function EditItem({ student, editor, close }: EditorProps) {
       const key = editor.item.id
       const ok = await save(
         (d) => {
-          if (planMode) removePlans(d, sid, (p) => originalIds.has(p.id))
+          if (planMode) removePlans(d, sid, (p) => originalIds.has(p.id), undefined, draftId)
           else d.reminders = d.reminders.filter((r) => r.studentId !== sid || r.id !== key)
         },
         planMode ? 'Study plan deleted' : 'Alert deleted',
@@ -352,6 +367,7 @@ function EditItem({ student, editor, close }: EditorProps) {
                   title: name,
                   keep: lead === 'keep',
                 },
+            draftId,
           )
         } else {
           saveReminder(d, {
@@ -362,7 +378,7 @@ function EditItem({ student, editor, close }: EditorProps) {
             taskId: task?.id,
             at: start,
             read: reminderReadAt(reminder, +at),
-          })
+          }, draftId)
         }
       },
       planMode ? 'Study plan saved' : 'Alert saved',
@@ -1146,12 +1162,12 @@ function PlanPage({ student }: { student: Student }) {
                   const start = new Date(row.start)
                   const finish = row.finish === undefined ? undefined : new Date(row.finish)
                   const linked = plan?.taskId ? assigned.get(plan.taskId) : task
-                  const context = plan && details(plan)
+                  const qualifier = linked ? taskLabel(linked).qualifier : ''
+                  const context = plan && details(plan, false, !qualifier)
                   const actionName =
                     row.title +
-                    (linked
-                      ? taskLabel(linked).qualifier || (context ? ' · ' + linked.title : '')
-                      : '') +
+                    (linked && context ? linkedTitle(row.title, linked, qualifier) : '') +
+                    qualifier +
                     (context ? ' · ' + context : '')
                   return (
                     <div key={row.key} className={'study-row' + (row.done ? ' study-done' : '')}>
@@ -1503,13 +1519,14 @@ function AlertPage({ student }: { student: Student }) {
           const course = task
             ? taskLabel(task).course
             : labels.courses.get(item.courseId ?? '')
-          const actionName = item.title + (task ? taskLabel(task).qualifier : '')
+          const qualifier = task ? taskLabel(task).qualifier : ''
+          const actionName = item.title + qualifier
           const alarmTime = r ? sessionWhen(r.at) + (reminderRefs.get(r.id) ?? '') : ''
           const actionTime = r
             ? ' · ' +
-              (task && taskLabel(task).qualifier ? '' : (course ?? 'Personal') + ' · ') +
+              (qualifier ? '' : (course ?? 'Personal') + ' · ') +
               alarmTime +
-              (task && !item.title.includes(task.title) ? ' · ' + task.title : '') +
+              (task ? linkedTitle(item.title, task, qualifier) : '') +
               (linked && linked.title !== item.title ? ' · Study plan ' + linked.title : '')
             : ''
           const kind =

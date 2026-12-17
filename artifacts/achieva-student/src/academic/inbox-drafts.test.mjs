@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { localDatabase, migrateLocal } from '../../server/local-db.mjs'
 import { button, loadInteractive, mount, nodes, session, text, until } from './test-render.mjs'
 
 const loader = loadInteractive({ 'App.tsx': 'WorkspaceSession' })
 const { WorkspaceSession } = await import('../App.tsx')
 const { PrivateInbox } = await import('./PrivateInbox.tsx')
+const { MailReview } = await import('./MailReview.tsx')
+const { MailSettings } = await import('./MailSettings.tsx')
 const { handleApi } = await import('../../server/api.ts')
 const { openProfile } = await import('../../server/profiles.ts')
 loader.deregister()
@@ -39,19 +42,25 @@ async function setup(t) {
     text: 'When are you free?',
   }
   const provider = { sends: [], fail: false }
+  const transport = {}
   const api = (url, options) =>
     handleApi(new Request('https://fixture.invalid' + url, options), env, 'owner', 'Instructor')
   const app = session(t, WorkspaceSession, {
     path: '/emails',
     token: owner.token,
     async fetch(url, options) {
-      if (url.startsWith('/api/')) return api(url, options)
+      if (url.startsWith('/api/')) {
+        if (transport.intercept) return transport.intercept(url, options, api)
+        return api(url, options)
+      }
       if (url === 'https://api.resend.com/emails/receiving/' + id + '?html_format=cid')
         return Response.json(message)
       if (url.startsWith('https://api.resend.com/emails/receiving?'))
         return Response.json({ data: [message], has_more: false })
       assert.equal(url, 'https://api.resend.com/emails')
       provider.sends.push({ body: options.body, key: options.headers['Idempotency-Key'] })
+      if (provider.limit)
+        return new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
       if (provider.fail) throw new TypeError('Unknown delivery outcome')
       return Response.json({ id: 'accepted' })
     },
@@ -142,7 +151,21 @@ async function setup(t) {
     }
     return { row, thread, click, textarea, view, write }
   }
-  return { app, context, open, close, conflict, env, message, provider, writes }
+  return {
+    app,
+    context,
+    open,
+    close,
+    conflict,
+    env,
+    message,
+    provider,
+    writes,
+    transport,
+    api,
+    owner,
+    pupil,
+  }
 }
 
 test('a student save conflict keeps the private reply text and original retry, never its approval', async (t) => {
@@ -288,3 +311,207 @@ test('signing out and reopening the same mailbox with a fresh grant never restor
     fresh.unmount()
   }
 })
+
+for (const stall of ['headers', 'body', 'receipt']) {
+  test(
+    'reply stalled at ' + stall + ' checks once and never automatically repeats a send',
+    async (t) => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+      const { context, open, transport, provider } = await setup(t)
+      const inbox = await open()
+      inbox.write()
+      inbox.click('Review reply')
+      const request = context().inboxDrafts.drafts.get(id).attempt
+      const late = Promise.withResolvers()
+      let signal
+      let parsing = false
+      let reads = 0
+      let writes = 0
+      transport.intercept = async (url, options, api) => {
+        if (url === path) {
+          writes++
+          signal = options.signal
+          if (stall === 'headers') return late.promise
+          if (stall === 'receipt') {
+            const result = await api(url, options)
+            assert.equal(result.status, 200)
+          }
+          return {
+            status: 200,
+            ok: true,
+            json: () => {
+              parsing = true
+              return late.promise
+            },
+          }
+        }
+        if (url === '/api/inbox/' + id) reads++
+        return api(url, options)
+      }
+      const sending = inbox.click('Send reply')
+      if (stall !== 'headers') await until(() => parsing)
+      await setImmediate()
+      assert.equal(button(inbox.view(), 'Edit reply').props.disabled, true)
+      t.mock.timers.tick(30_001)
+      assert.ok(signal.aborted)
+      await sending
+      assert.equal(writes, 1)
+      assert.equal(reads, 1)
+      if (stall === 'receipt') {
+        assert.match(text(inbox.thread()), /Reply accepted/)
+        assert.equal(context().inboxDrafts.drafts.size, 0)
+        assert.equal(provider.sends.length, 1)
+      } else {
+        assert.equal(button(inbox.view(), 'Edit reply').props.disabled, false)
+        assert.match(text(inbox.view()), /could not be confirmed/)
+        inbox.click('Edit reply')
+        assert.equal(inbox.textarea().props.value, draft)
+        assert.deepEqual(context().inboxDrafts.drafts.get(id).attempt, request)
+        assert.equal(provider.sends.length, 0)
+      }
+      late.resolve(stall === 'headers' ? Response.json(request) : request)
+      await setImmediate()
+      assert.equal(writes, 1)
+      assert.equal(reads, 1)
+      assert.equal(nodes(inbox.view(), 'Modal').length, 0)
+    },
+  )
+}
+
+test('another tab reserving the same reply requires a fresh review of its original request', async (t) => {
+  const { context, open, provider } = await setup(t)
+  const inbox = await open()
+  inbox.write()
+  inbox.click('Review reply')
+  const attempt = () => context().inboxDrafts.drafts.get(id).attempt
+  const other = { ...attempt(), requestId: crypto.randomUUID() }
+  provider.fail = true
+  await assert.rejects(context().inboxRequest(path, { body: other }), /confirmed/)
+  provider.fail = false
+  await inbox.click('Send reply')
+  assert.equal(nodes(inbox.view(), 'Modal').length, 0)
+  assert.match(text(inbox.view()), /matching attempt/)
+  assert.equal(inbox.textarea().props.value, draft)
+  assert.notEqual(attempt().requestId, other.requestId)
+  inbox.click('Review reply')
+  assert.doesNotMatch(text(inbox.view()), /matching attempt/)
+  assert.deepEqual(attempt(), other)
+  assert.equal(provider.sends.length, 1)
+  await inbox.click('Retry reply')
+  assert.equal(provider.sends.length, 2)
+  assert.deepEqual(provider.sends[0], provider.sends[1])
+  assert.match(text(inbox.thread()), /Reply accepted/)
+})
+
+for (const source of ['owner test', 'open editor', 'quiet tab', 'manual send']) {
+  test(
+    'provider pause from ' + source + ' updates controls without a workspace edit',
+    async (t) => {
+      const { api, owner, pupil, context, env, provider } = await setup(t)
+      // Keep the in-memory grants active while advancing only the hold interval.
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+      env.ACHIEVA_TEST_TO = 'owner@fixture.school'
+      const edit = await context().save((data) => {
+        data.courses.push({
+          id: 'c',
+          code: 'C',
+          name: 'Logic',
+          instructor: 'Instructor',
+          section: 'A',
+          room: '1',
+          color: 'blue',
+        })
+        data.students.push({
+          id: 's',
+          name: 'Test learner',
+          email: 'person@fixture.school',
+          year: 'Year 2',
+          courseIds: ['c'],
+          emailOptIn: true,
+        })
+        data.tasks.push(
+          {
+            id: 'past',
+            courseId: 'c',
+            title: 'Quiz',
+            kind: 'Quiz',
+            due: new Date(Date.now() - 86400000).toISOString(),
+            maxPoints: 10,
+          },
+          {
+            id: 'new',
+            courseId: 'c',
+            title: 'Exam',
+            kind: 'Exam',
+            due: new Date(Date.now() + 86400000).toISOString(),
+            maxPoints: 100,
+          },
+        )
+        data.emailEnabled = true
+        data.mailManual = true
+        data.mailCourses = ['c']
+      })
+      assert.equal(edit, true)
+      assert.ok(
+        await context().save((data) =>
+          data.grades.push({ studentId: 's', taskId: 'past', points: 1 }),
+        ),
+      )
+      const review = mount(MailReview, { context })
+      const settings = mount(MailSettings, { context })
+      t.after(() => {
+        review.unmount()
+        settings.unmount()
+      })
+      const version = context().version
+      const batch = context().mail.filter((m) => m.studentId === 's' && m.taskId === 'new')
+      assert.equal(batch.length, 1)
+      const inspect = () =>
+        review({ batch, close() {}, done: () => assert.fail('Unexpected acceptance') })
+      const send = () => button(inspect(), 'Send reminder').props
+      const testButton = () => button(settings({ close() {} }), 'Send test email').props
+      assert.equal(send().disabled, false)
+      assert.equal(testButton().disabled, false)
+      const headers = { 'X-Achieva-Profile': owner.token }
+      provider.limit = true
+      const started = Date.now()
+      if (source === 'owner test') {
+        await assert.rejects(context().testDelivery(), /429/)
+      } else {
+        const result = await api('/api/test-delivery', { method: 'POST', headers, body: '{}' })
+        assert.equal(result.status, 429)
+        if (source === 'manual send') {
+          await send().onClick()
+        } else {
+          // Wake the current watcher's next conditional read while preserving an editor.
+          const timers = []
+          window.setTimeout = (fn, delay) => {
+            if (delay === 100) timers.push(fn)
+            return 1
+          }
+          document.querySelector = () => (source === 'open editor' ? {} : null)
+          window.dispatchEvent(new Event('focus'))
+          assert.equal(timers.length, 1)
+          await timers[0]()
+        }
+      }
+      assert.equal(context().version, version)
+      assert.equal(context().providerHold, started + 60_000)
+      assert.equal(send().disabled, true)
+      assert.equal(testButton().disabled, true)
+      assert.match(text(inspect()), /sending limit/)
+      const student = await api('/api/state?since=' + version, {
+        headers: { 'X-Achieva-Profile': pupil.token },
+      })
+      assert.equal(student.status, 204)
+      assert.equal(student.headers.get('X-Achieva-Mail-Hold'), null)
+      t.mock.timers.tick(59_999)
+      assert.equal(send().disabled, true)
+      t.mock.timers.tick(1)
+      assert.equal(send().disabled, false)
+      assert.equal(testButton().disabled, false)
+      assert.equal(provider.sends.length, 1)
+      assert.equal(JSON.parse(provider.sends[0].body).to[0], env.ACHIEVA_TEST_TO)
+    },
+  )
+}

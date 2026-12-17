@@ -1,4 +1,4 @@
-import { editorTime, localDay } from './planner-time.ts'
+import { editorTime, localDay, repeatedTimes, sessionWhen } from './planner-time.ts'
 import { searchKey } from './student-identity.ts'
 import { isAssigned, type Course, type Student, type Task } from './types.ts'
 
@@ -44,6 +44,8 @@ export function taskDeadline(task: Task) {
   // Reuse one UTC formatter for the local clock digits, using the current
   // device's offset at this deadline (including daylight saving transitions).
   const at = new Date(task.due)
+  // Two valid deadlines can have the same local minute when the clock turns back.
+  if (repeatedTimes(at).length) return sessionWhen(task.due)
   return deadlineFormat.format(+at - at.getTimezoneOffset() * 60_000)
 }
 

@@ -1,6 +1,8 @@
 import { Login } from './Login'
+import { boundedRequest } from './academic/bounded-request'
 import {
   storedProfile,
+  listViewer,
   rememberProfile,
   clearProfile,
   profileHeaders,
@@ -147,7 +149,23 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
     navigate(path)
   }
   const [reminderRequest, setReminderRequest] = useState(0)
-  const [savingTarget, setSavingTarget] = useState<string>()
+  const [targetDraft, setTargetDraft] = useState<{ key: string; hours: string }>()
+  const targetKey = personal && student ? student.id + ':target' : undefined
+  const selectedTarget = targetDraft?.key === targetKey ? targetDraft?.hours : undefined
+  useEffect(() => {
+    if (dialog !== 'settings' || targetDraft?.key !== targetKey) setTargetDraft(undefined)
+  }, [dialog, targetKey])
+  async function saveTarget(hours: string) {
+    if (w.busy || !targetKey) return
+    const key = targetKey
+    setTargetDraft({ key, hours })
+    let review = false
+    await w.save((d) => {
+      // Restoring the implicit default still needs to check an interrupted write.
+      if ((d.preferences[key] || '14') !== hours) d.preferences[key] = hours
+    }, 'Target saved', { kind: 'goal', key, onReview: () => { review = true } })
+    if (!review) setTargetDraft(undefined)
+  }
   function openRiskEmails() {
     if (active !== '/emails') return go('/emails')
     // The URL is already correct. Switch the subtab without remounting the
@@ -535,19 +553,9 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
               <label className="field">
                 Weekly study target
                 <select
-                  disabled={w.busy || savingTarget !== undefined}
-                  value={savingTarget ?? (data.preferences[student.id + ':target'] || '14')}
-                  onChange={(e) => {
-                    if (w.busy || savingTarget !== undefined) return
-                    const val = e.target.value
-                    const key = student.id + ':target'
-                    setSavingTarget(val)
-                    void w
-                      .save((d) => {
-                        d.preferences[key] = val
-                      }, 'Target saved', { kind: 'goal', key })
-                      .finally(() => setSavingTarget(undefined))
-                  }}
+                  disabled={w.busy}
+                  value={selectedTarget ?? (data.preferences[student.id + ':target'] || '14')}
+                  onChange={(e) => void saveTarget(e.target.value)}
                 >
                   {[4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 30, 35, 40].map((v) => (
                     <option key={v} value={v}>
@@ -557,10 +565,20 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
                 </select>
               </label>
             )}
+            {selectedTarget && !w.busy && (
+              <p role="status">
+                Your selection of {selectedTarget} hours is unconfirmed. Review it and save again.
+              </p>
+            )}
             <div className="actions">
               <button className="btn" onClick={() => setDialog('')}>
                 Close
               </button>
+              {selectedTarget && (
+                <button className="btn primary" disabled={w.busy} onClick={() => void saveTarget(selectedTarget)}>
+                  Save target
+                </button>
+              )}
               {teach && (
                 <button className="btn primary" onClick={openRiskEmails}>
                   Manage risk emails
@@ -644,6 +662,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
   const lock = useRef(false)
   const opening = useRef<AbortController | null>(null)
   const interrupted = useRef<{ version: number; studentId?: string; changes: WorkspaceUpdate } | null>(null)
+  const [needsReview, setNeedsReview] = useState(false)
   const deliveryCheck = useRef<number | null>(null)
   const [clock, tick] = useState(Date.now)
   const { data: currentData, risks, highSince } = useMemo(
@@ -653,15 +672,26 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         : { data: undefined, risks: [], highSince: undefined },
     [state?.data, clock, view],
   )
+  // Keep provider timing independent of draft and workspace revisions. The
+  // server can extend a pause, but a delayed response cannot shorten it.
+  const [observedHold, setObservedHold] = useState(0)
+  const providerHold = Math.max(observedHold, state?.providerHold ?? 0)
+  const observeHold = useCallback((response: Response) => {
+    const until = Number(response.headers?.get('X-Achieva-Mail-Hold'))
+    if (!Number.isSafeInteger(until) || until <= Date.now()) return
+    setObservedHold((prior) => Math.max(prior, until))
+    if (response.status === 429) announceWorkspaceSave()
+  }, [])
   const previewWarning = useRef(false)
   const version = state?.version
   const profile = state?.profile
   useEffect(() => {
-    if (version === undefined || !profile || busy) return
+    if (version === undefined || !profile || busy || needsReview) return
     return watchWorkspaceUpdates({
       token,
       profile,
       version,
+      mailStatus: view === 'instructor' && route.split('?')[0] === '/emails' ? observeHold : undefined,
       // Read-only panels can follow a posted grade. Never replace an editor's draft.
       editing: () => lock.current || !!document.querySelector('dialog[open]:not([data-refresh-safe])'),
       apply: (fresh) => {
@@ -673,11 +703,14 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       expired: (status) => leave(sessionNotice(status)),
       unavailable: () => setToast('Could not check for workspace changes. Retrying automatically.'),
     })
-  }, [version, profile, view, busy, token, leave, route])
+  }, [version, profile, view, busy, token, leave, route, needsReview, observeHold])
   useEffect(() => {
     if (!state) return
     const refresh = () => tick(Date.now())
-    const next = nextWorkspaceTick(state.data.tasks, clock, state.mail, state.data.reminders)
+    const next = Math.min(
+      nextWorkspaceTick(state.data.tasks, clock, state.mail, state.data.reminders),
+      providerHold > clock ? providerHold : Infinity,
+    )
     const timer = window.setTimeout(refresh, Math.max(1, next - Date.now()))
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
@@ -686,7 +719,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [state?.data, state?.mail, clock])
+  }, [state?.data, state?.mail, clock, providerHold])
   useEffect(() => {
     if (!state || busy || view !== 'instructor') return
     if (previewsMatch(state.data, risks, state.mail, clock, highSince)) {
@@ -856,6 +889,14 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         history.replaceState({ ...history.state, optInVisit: trip.emails }, '')
         history.pushState({ ...carry, optInVisit: trip.students }, '', p)
         setScope(unrestricted)
+      } else if (typeof mode === 'object' && view === 'student' && profile && student) {
+        // Allow an explicit course visit to focus Risk without widening the shared selection.
+        const riskList = {
+          viewer: listViewer(profile, view, student.id),
+          scopeKey: JSON.stringify([scope.match, scope.ids]),
+          temporaryCourse: mode.temporaryCourse,
+        }
+        history.pushState({ ...carry, riskList }, '', p)
       } else if (mode === 'course-list' && view === 'student') {
         // Carry only this list's filters between a card and its Back button.
         // The original list keeps its own snapshot for browser Back and Forward.
@@ -879,6 +920,40 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     setPreview(role === 'student')
     navigate('/')
   }
+  // A missing acknowledgment is never evidence that a consent or delivery
+  // change failed. Replace stale editors only with an authenticated snapshot.
+  async function reviewInterruptedSave(previous: State, requested = false, record?: WorkspaceUpdate) {
+    const latest = await readWorkspace(token, previous).catch(() => undefined)
+    if (typeof latest === 'number') {
+      leave(sessionNotice(latest))
+      return
+    }
+    setToast('')
+    interrupted.current = null
+    // A regular course, task, or score editor is safe to leave mounted when
+    // the authenticated recheck finds no commit. Retain the pending change
+    // in case it commits late and the user tries to restore the original.
+    if (record && latest?.version === previous.version) {
+      interrupted.current = { version: previous.version, changes: record }
+      const warning = 'The save could not be confirmed. Your draft is still open. Review it before saving again.'
+      setToast(warning)
+      const alert = Array.from(document.querySelectorAll('.dialogError')).at(-1)
+      if (alert) alert.textContent = warning
+      return
+    }
+    if (!latest || (!requested && latest.version === previous.version)) {
+      setNeedsReview(true)
+      return
+    }
+    if (latest.version > previous.version) announceWorkspaceSave()
+    setNeedsReview(false)
+    setState(latest)
+    tick(Date.now())
+    setRevision((v) => v + 1)
+    setConflict(
+      'The save was interrupted. Review the refreshed records and email settings before editing again. No action was repeated.',
+    )
+  }
   async function persist(
     update: ((draft: Data) => void) | null,
     message?: string,
@@ -886,12 +961,13 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     retry?: string,
     selection?: import('./academic/types').MailTarget[],
   ) {
-    if (!state || lock.current || (view === 'student' && (retry || selection))) return false
+    if (!state || needsReview || lock.current || (view === 'student' && (retry || selection))) return false
     lock.current = true
     setBusy(true)
     document.querySelectorAll('.dialogError').forEach((el) => (el.textContent = ''))
     let checking: WorkspaceUpdate | undefined
     let checkingMail = false
+    let reviewInstructorWrite: WorkspaceUpdate | undefined
     function confirmed(latest: State, text = 'Changes confirmed in the workspace.') {
       interrupted.current = null
       setConflict('')
@@ -923,7 +999,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       const changes = update ? workspaceUpdate(before, data, clock) : undefined
       if (
         changes &&
-        (view === 'instructor' || (draft?.kind === 'study' && draft.editor === 'reminder')) &&
+        (view === 'instructor' || draft?.kind === 'goal' || draft?.kind === 'study') &&
         emptyUpdate(before, changes)
       ) {
         // Reverting an interrupted edit to its earlier value only looks like
@@ -935,19 +1011,32 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             leave(sessionNotice(latest))
             return false
           }
-          if (!latest)
+          if (!latest) {
+            if (draft?.kind === 'goal') draft.onReview?.()
             throw Error('Could not check the earlier save. Your draft is still open. Try again.')
+          }
           if (latest.version > state.version) {
             const matched = matchesRecordSave(state, latest, pending.changes, noticeStudent)
             interrupted.current = null
             setState(latest)
             tick(Date.now())
+            if (matched && draft?.kind === 'goal' && pending.changes.fields.preferences?.[draft.key]) {
+              announceWorkspaceSave()
+              draft.onReview?.()
+              const warning = 'The earlier target was saved. Review your selected hours and save again to change it.'
+              setToast(warning)
+              const alert = Array.from(document.querySelectorAll('.dialogError')).at(-1)
+              if (alert) alert.textContent = warning
+              return false
+            }
             if (matched && draft?.kind === 'record') {
               announceWorkspaceSave()
               throw Error('The earlier score was saved. Review your draft and save again to change it.')
             }
-            if (draft && canKeepDraft(draft, state, latest))
+            if (draft && canKeepDraft(draft, state, latest)) {
+              if (draft.kind === 'goal') draft.onReview?.()
               throw Error('The workspace changed. Review your draft before saving again.')
+            }
             setRevision((v) => v + 1)
             setConflict('The workspace changed. Review the latest records before making another edit.')
             return false
@@ -962,6 +1051,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         changes && draft && checkableRecord(state, changes, noticeStudent) ? changes : study
       checkingMail = !!(selection || retry)
       const path = selection ? '/api/send' : retry ? '/api/retry' : '/api/state'
+      reviewInstructorWrite = !checking && view === 'instructor' ? changes : undefined
       const { res, body: response } = await workspaceRequest(path, {
         method: retry || selection ? 'POST' : 'PUT',
         headers: { ...profileHeaders(token), ...postHeaders },
@@ -975,7 +1065,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
               : { changes }),
         }),
       })
+      if (res.status === 429) observeHold(res)
+      if ((res.status === 408 || res.status >= 500) && reviewInstructorWrite)
+        throw Error('The save could not be verified.')
       if (!res.ok) {
+        reviewInstructorWrite = undefined
         checking = undefined
         checkingMail = false
       }
@@ -988,6 +1082,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         setToast('')
         const prior = interrupted.current
         const latest = await readWorkspace(token, state).catch(() => {
+          if (draft?.kind === 'goal') draft.onReview?.()
           throw Error(
             draft
               ? 'Could not refresh the workspace. Your draft is still open. Try saving again.'
@@ -1014,6 +1109,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
             return confirmed(latest)
         }
         if (draft && canKeepDraft(draft, state, latest)) {
+          if (draft.kind === 'goal') draft.onReview?.()
           // Keep local inputs mounted. A second, explicit submit must validate
           // them against the refreshed workspace and use its new version.
           setConflict('')
@@ -1045,6 +1141,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       }
       if (res.ok && (!currentWorkspace(response, state) || response.version <= state.version))
         throw Error('Could not verify this update. Check the latest records before trying again.')
+      reviewInstructorWrite = undefined
       checking = undefined
       checkingMail = false
       interrupted.current = null
@@ -1081,6 +1178,15 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       return true
     } catch (e) {
       let message = e instanceof Error ? e.message : 'Could not save. Please try again.'
+      if (reviewInstructorWrite) {
+        const { fields } = reviewInstructorWrite
+        const keepRecord =
+          draft?.kind === 'record' &&
+          fields.emailEnabled === state.data.emailEnabled &&
+          Object.keys(fields).every((key) => ['emailEnabled', 'courses', 'tasks'].includes(key))
+        await reviewInterruptedSave(state, false, keepRecord ? reviewInstructorWrite : undefined)
+        return false
+      }
       let noticeVersion = state.version
       if (checking && isStudySave(checking) && noticeStudent) {
         const latest = await checkStudySave(token, state, checking)
@@ -1115,6 +1221,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
           if (latest && matchesRecordSave(state, latest, checking, noticeStudent))
             return confirmed(latest)
           interrupted.current = { version: state.version, studentId: noticeStudent, changes: checking }
+          if (draft?.kind === 'goal') draft.onReview?.()
         } else if (latest && latest.version > state.version && !draft) {
           noticeVersion = latest.version
           setState(latest)
@@ -1143,24 +1250,32 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         throw Error('Open the instructor inbox to continue.')
       const posting = body !== undefined
       try {
-        const response = await fetch(path, {
-          method: posting ? 'POST' : 'GET',
-          cache: 'no-store',
-          redirect: 'error',
-          mode: 'same-origin',
-          signal,
-          headers: { ...profileHeaders(token), ...(posting ? postHeaders : {}) },
-          body: posting ? JSON.stringify(body) : undefined,
-        })
+        const { res: response, body: result } = await boundedRequest(
+          path,
+          {
+            method: posting ? 'POST' : 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            mode: 'same-origin',
+            signal,
+            headers: { ...profileHeaders(token), ...(posting ? postHeaders : {}) },
+            body: posting ? JSON.stringify(body) : undefined,
+          },
+          {
+            // A reply can require both a provider lookup and an outbound request.
+            timeout: path.endsWith('/reply') ? 30_000 : undefined,
+            skipBody: (res) => res.status === 401,
+          },
+        )
+        if (response.status === 429 && !signal?.aborted) observeHold(response)
         if (response.status === 401 && !signal?.aborted) {
           leave('Your session expired. Please sign in again.')
           throw Error('Please sign in again.')
         }
-        const result = await response.json()
         if (!response.ok) throw Error(result.error || 'Could not complete this inbox request.')
         return result as T
       } catch (error) {
-        if (error instanceof TypeError || error instanceof SyntaxError)
+        if (error instanceof TypeError || error instanceof SyntaxError || error instanceof WorkspaceTimeout)
           throw Error(
             path.endsWith('/reply')
               ? 'Sending could not be confirmed. Refresh the thread before retrying.'
@@ -1169,7 +1284,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         throw error
       }
     },
-    [token, view, leave],
+    [token, view, leave, observeHold],
   )
   async function testDelivery() {
     if (lock.current || view !== 'instructor') throw Error('Reopen delivery settings to test.')
@@ -1181,6 +1296,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         headers: { ...profileHeaders(token), ...postHeaders },
         body: '{}',
       })
+      if (response.status === 429) observeHold(response)
       if (response.status === 401) {
         leave('Your session expired. Please sign in again.')
         return ''
@@ -1205,12 +1321,43 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       await signOut(token)
       leave()
     } catch {
-      setToast('Could not sign out. Check your connection and try again.')
+      // Close this tab's local profile even when the server cannot confirm revocation.
+      leave('This tab was locked. Server sign-out is unconfirmed. On a shared device, sign out of ChatGPT too.')
     } finally {
       lock.current = false
       setBusy(false)
     }
   }
+  if (needsReview && state)
+    return (
+      <main className="launch">
+        <h1>Check the interrupted save</h1>
+        <p role="alert">
+          The saved records and email permissions could not be confirmed. Delivery may be active.
+          Check the current workspace before continuing. This check won’t repeat your save.
+        </p>
+        <button
+          className="btn primary"
+          disabled={busy}
+          onClick={async () => {
+            if (lock.current) return
+            lock.current = true
+            setBusy(true)
+            try {
+              await reviewInterruptedSave(state, true)
+            } finally {
+              lock.current = false
+              setBusy(false)
+            }
+          }}
+        >
+          {busy ? 'Checking…' : 'Check saved records'}
+        </button>
+        <button className="btn" disabled={busy} onClick={logout}>
+          Sign out
+        </button>
+      </main>
+    )
   if (!state)
     return (
       <main className="launch">
@@ -1230,8 +1377,17 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
         )}
       </main>
     )
+  const paused = view === 'instructor' && providerHold > Date.now()
   const value: Workspace = {
     ...state,
+    providerHold: paused ? providerHold : undefined,
+    mail: paused
+      ? state.mail.map((m) =>
+          m.status === 'sent' || m.status === 'queued' || (m.retryAfter ?? 0) >= providerHold
+            ? m
+            : { ...m, retryAfter: providerHold },
+        )
+      : state.mail,
     catalog: state.data,
     data: activeData!,
     view,
@@ -1243,6 +1399,11 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
     risks,
     busy,
     save: persist,
+    unconfirmedGoal:
+      noticeStudent && interrupted.current?.version === version &&
+      interrupted.current?.studentId === noticeStudent && interrupted.current.changes.fields.preferences
+        ? noticeStudent + ':target'
+        : undefined,
     sendMail: (targets) => persist(null, undefined, undefined, undefined, targets),
     testDelivery,
     inboxRequest,

@@ -1,14 +1,16 @@
 import { useState } from 'react'
+import { pauseAdvice } from './MailReview'
 import { deliveryCounts } from './mail-policy'
 import { Modal, useWorkspace } from './workspace'
 
 export function MailSettings({ close }: { close: () => void }) {
-  const { data, save, emailConfigured, busy, deliverySetup: setup, testDelivery } = useWorkspace()
+  const { data, save, emailConfigured, busy, deliverySetup: setup, testDelivery, providerHold } =
+    useWorkspace()
   const [code, setCode] = useState('')
   const [issue, setIssue] = useState('')
   const ready = setup?.keyPresent && setup.senderPresent && setup.inbox
   async function sendTest() {
-    if (!ready || busy || code) return
+    if (!ready || busy || code || providerHold) return
     setIssue('')
     try {
       setCode(await testDelivery())
@@ -131,7 +133,7 @@ export function MailSettings({ close }: { close: () => void }) {
               </p>
             )}
             {ready && !code && (
-              <button type="button" className="btn" disabled={busy} onClick={sendTest}>
+              <button type="button" className="btn" disabled={busy || !!providerHold} onClick={sendTest}>
                 Send test email
               </button>
             )}
@@ -143,6 +145,7 @@ export function MailSettings({ close }: { close: () => void }) {
               </p>
             )}
             {issue && <p role="alert">{issue}</p>}
+            {providerHold && !code && <p role="status">{pauseAdvice(providerHold)}</p>}
           </div>
         )}
         <fieldset className="mailOptions">

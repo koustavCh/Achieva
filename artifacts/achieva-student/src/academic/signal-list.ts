@@ -38,6 +38,7 @@ export function readSignalList(params: URLSearchParams, saved: unknown, viewer: 
     scroll:
       typeof s.scroll === 'number' && Number.isFinite(s.scroll) && s.scroll > 0 ? s.scroll : 0,
     scopeKey: typeof s.scopeKey === 'string' ? s.scopeKey : null,
+    temporaryCourse: personal && typeof s.temporaryCourse === 'string' ? s.temporaryCourse : null,
   }
 }
 

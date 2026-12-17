@@ -1,3 +1,4 @@
+import { taskAlertId } from './task-alert.ts'
 import { removePlans } from './plan-actions.ts'
 import type { Data } from './types.ts'
 
@@ -7,8 +8,8 @@ export function clearTaskReads(d: Data, students: string[], tasks: Iterable<stri
   const dismissed = new Set(d.dismissed)
   for (const tid of tasks) {
     for (const sid of students) {
-      dismissed.delete('risk:' + sid + ':' + tid)
-      dismissed.delete('due:' + sid + ':' + tid)
+      dismissed.delete(taskAlertId('risk', sid, tid))
+      dismissed.delete(taskAlertId('due', sid, tid))
     }
   }
   d.dismissed = d.dismissed.filter((key) => dismissed.has(key))
@@ -46,8 +47,13 @@ export function dropEnrollment(d: Data, sid: string, removed: string[], all = fa
   clearTaskReads(d, [sid], all ? d.tasks.map((t) => t.id) : taskIds)
   if (all) {
     delete d.completed[sid]
-    for (const key of Object.keys(d.preferences))
-      if (key.startsWith(sid + ':')) delete d.preferences[key]
+    // Legacy learner IDs can be prefixes of other IDs. Keep those learners'
+    // preferences even when an older field is no longer recognized here.
+    const others = d.students?.filter((s) => s.id.startsWith(sid + ':')) ?? []
+    for (const key of Object.keys(d.preferences)) {
+      if (key.startsWith(sid + ':') && !others.some((s) => key.startsWith(s.id + ':')))
+        delete d.preferences[key]
+    }
   } else {
     for (const cid of removed) {
       delete d.preferences[sid + ':circle:' + cid]

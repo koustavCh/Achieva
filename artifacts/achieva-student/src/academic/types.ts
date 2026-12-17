@@ -143,6 +143,7 @@ export type State = {
   version: number
   data: Data
   mail: Mail[]
+  providerHold?: number
   emailConfigured: boolean
   deliverySetup?: {
     keyPresent: boolean
@@ -178,7 +179,11 @@ export type Workspace = State & {
     draft?: import('./draft-recovery.ts').Draft,
   ) => Promise<boolean>
   busy: boolean
-  navigate: (path: string, mode?: 'opt-in-roster' | 'course-list' | 'alerts-unread' | 'alerts-all') => void
+  unconfirmedGoal?: string
+  navigate: (
+    path: string,
+    mode?: 'opt-in-roster' | 'course-list' | 'alerts-unread' | 'alerts-all' | { temporaryCourse: string },
+  ) => void
   notify: (message: string) => void
   switchView: (view: View, studentId?: string) => void
 }

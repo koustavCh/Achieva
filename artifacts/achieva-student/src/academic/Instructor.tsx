@@ -375,6 +375,8 @@ function StudentEditor({
     if (!includePast) for (const cid of added) enrolledAt[cid] = start
     const student = {
       ...record,
+      // Toggling a checkbox off and back on must not turn a review into a send.
+      courseIds: original && !added.length && !removed.length ? original.courseIds : record.courseIds,
       enrolledAt: Object.keys(enrolledAt).length ? enrolledAt : undefined,
       name: record.name.trim(),
       email,

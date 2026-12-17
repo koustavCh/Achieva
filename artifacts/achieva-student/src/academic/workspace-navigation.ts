@@ -54,13 +54,20 @@ export function newWorkspaceEntry(target: string, current: string) {
   return params.has('task') || params.has('student')
 }
 
-// Keep month and day together so “Dec 12” cannot match a Dec 7 deadline
-// at 12 PM. Pad single-digit days to distinguish Dec 1 from Dec 10.
+// Keep a copied date intact so a course term cannot supply the deadline year.
+// Pad clock hours and join the meridiem so 1:00 PM excludes 11:00 PM and 1:00 AM.
+// Keep repeated-hour zones attached so "EST" cannot match a title like "Test".
 export function taskTerms(value: string) {
-  return searchKey(value.replace(/,/g, ' ')).replace(
-    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) (\d{1,2})\b/g,
-    (_, month, day) => month + '-' + day.padStart(2, '0'),
-  )
+  return searchKey(value.replace(/,/g, ' '))
+    .replace(
+      /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) (\d{1,2})\b(?: (\d{4})\b)?/g,
+      (_, month, day, year) => month + '-' + day.padStart(2, '0') + (year ? '-' + year : ''),
+    )
+    .replace(
+      /(^| )(\d{1,2}):([0-5]\d) ?(am|pm)\b(?: (gmt(?:[+-]\d{1,2}(?::\d{2})?)?|(?:[abcehmnp]|ak|ha)[sd]t)\b)?/g,
+      (_, space, hour, minute, ampm, zone) =>
+        space + hour.padStart(2, '0') + ':' + minute + ampm + (zone ? '[' + zone + ']' : ''),
+    )
 }
 
 export function searchTask(task: Task, tasks: readonly Task[], code: string) {

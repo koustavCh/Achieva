@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { changeEnrollment, clearTaskReads, dropEnrollment } from './enrollment.ts'
+import { upgradeAlertReads } from './task-alert.ts'
 import { alertsFor, linkedId, saveReminder } from './plan-actions.ts'
 
 function fixture() {
@@ -129,22 +130,24 @@ test('leaving courses removes only the corresponding study circles and favorites
 test('withdrawal and re-enrollment reopen alerts with historical IDs only for that section', () => {
   const d = fixture()
   const now = '2026-09-09T11:00:00Z'
-  d.students = [{ id: 'one', courseIds: ['cs', 'math'] }]
+  d.students = [{ id: 'one', courseIds: ['cs', 'math'] }, { id: 'two', courseIds: ['cs'] }]
   d.courses = [{ id: 'cs' }, { id: 'math' }]
   d.tasks.push(
     { id: 'old:task', courseId: 'cs', due: now },
     { id: 'other:alg', courseId: 'math', due: now },
   )
-  const keep = ['risk:one:calc', 'due:two:alg', 'due:one:other:alg', 'due:two:old:task']
+  const keep = ['risk:one:calc', 'due:two:alg', 'due:one|other:alg', 'due:two|old:task']
   const old = ['due:one:old:task', 'risk:one:old:task']
-  d.dismissed = [...keep, ...old]
-  const due = () => alertsFor(d, 'one', [], Date.parse(now)).find((a) => a.id === old[0])
+  d.dismissed = ['risk:one:calc', 'due:two:alg', 'due:one:other:alg', 'due:two:old:task', ...old]
+  upgradeAlertReads(d)
+  const due = () => alertsFor(d, 'one', [], Date.parse(now)).find((a) => a.id === 'due:one|old:task')
   assert.equal(due().read, true)
   changeEnrollment(d, 'cs', [], ['one'], true, now)
   assert.deepEqual(d.dismissed, keep)
   assert.equal(due(), undefined)
   // Simulate withdrawal on a previous release that left both receipts behind.
   d.dismissed.push(...old)
+  upgradeAlertReads(d)
   changeEnrollment(d, 'cs', ['one'], [], true, now)
   assert.deepEqual(d.dismissed, keep)
   assert.equal(due().read, false)

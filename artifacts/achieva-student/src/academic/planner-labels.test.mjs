@@ -69,7 +69,7 @@ test('planner and alert actions disambiguate assessments even after an identical
       'Edit Study for ',
       'Delete Study for ',
     ]) {
-      const suffix = action.includes('Study for') ? ' · BIO 115 · ' : '"'
+      const suffix = action.includes('Study for') ? ' · ' + sessionWhen(due) + ' · 45 min"' : '"'
       assert.ok(planner.includes('aria-label="' + action + key + suffix), action + key)
     }
     assert.ok(planner.includes('45 min · ' + task.title + ' · ' + detail + '</small>'))
@@ -88,6 +88,80 @@ test('planner and alert actions disambiguate assessments even after an identical
   assert.doesNotMatch(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref a123456"/)
   assert.match(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref b123456"/)
 })
+
+for (const role of ['student', 'instructor']) {
+  test(
+    role + ' distinguishes simultaneous study and alert actions even when titles overlap',
+    (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.parse(due) })
+      globalThis.window = { location: { search: '?view=all' } }
+      t.after(() => {
+        delete globalThis.window
+      })
+      const linked = ['Essay', 'Quiz'].map((title, i) => ({ ...tasks[i], title }))
+      const data = {
+        students: [student],
+        courses: [course],
+        // Two qualifying tasks have the same deadline and point value. Each
+        // has a later namesake, so the displayed deadline alone is ambiguous.
+        tasks: [
+          ...linked,
+          ...linked.map((task) => ({
+            ...task,
+            id: task.id + '-later',
+            due: '2026-12-28T14:00:00Z',
+          })),
+        ],
+        plans: plans.slice(0, 2).map((p) => ({ ...p, title: 'Read' })),
+        reminders: linked.map((task) => ({
+          id: 'alarm-' + task.id,
+          studentId: student.id,
+          title: 'Study Essay and Quiz',
+          courseId: course.id,
+          taskId: task.id,
+          at: due,
+          read: false,
+        })),
+        grades: [],
+        completed: {},
+        dismissed: [],
+      }
+      const value = {
+        data,
+        student,
+        view: 'student',
+        profile: { role },
+        risks: [],
+        scope: { ids: [], match: 'any' },
+      }
+      const labels = (page, title) => {
+        const html = renderToStaticMarkup(
+          createElement(Context.Provider, { value }, createElement(page)),
+        )
+        return Array.from(html.matchAll(/aria-label="([^"]+)"/g), (m) => m[1])
+          .filter((s) => s.includes(' ' + title + ' · '))
+          .sort()
+      }
+      for (const [page, title, verbs] of [
+        [Planner, 'Read', ['Complete', 'Edit', 'Delete']],
+        [Alerts, 'Study Essay and Quiz', ['Mark', 'Edit', 'Delete']],
+      ]) {
+        const names = labels(page, title)
+        assert.equal(names.length, 6)
+        assert.equal(new Set(names).size, 6)
+        for (const verb of verbs)
+          for (const task of linked)
+            assert.ok(
+              names.some((s) => s.startsWith(verb + ' ') && s.includes(' · Task ' + task.title)),
+            )
+        assert.ok(names.every((s) => s.split(course.code).length === 2))
+        data.plans.reverse()
+        data.reminders.reverse()
+        assert.deepEqual(labels(page, title), names)
+      }
+    },
+  )
+}
 
 test('recurring meetings use the saved course location on consecutive weeks', (t) => {
   const monday = new Date(2026, 11, 14, 8).getTime()

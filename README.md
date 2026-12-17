@@ -39,7 +39,16 @@ In Students and Gradebook, sorting or changing pages keeps your deletion checkma
 
 If another window saves first, Achieva refreshes the records. An eligible editor stays open after an unrelated change, such as a Student joining a circle while an Instructor enters a grade. Review the draft and save again. Nothing is resubmitted automatically. Conflicting edits, removals and delivery actions still require starting again with the latest records. Drafts stay in the open tab and do not survive sign-out or reload. **Clear filters** in Gradebook also resets the course selection.
 
-### Saving and returning in Version 30
+### Saving and returning in Version 31
+
+- After an interrupted Instructor edit, Achieva reads the authenticated workspace again. If the current settings are uncertain, select **Check saved records**. Review **Students** for the learner’s email consent and **Emails → Delivery settings** for the current mode before making another change. Recovery never sends the request again. Rechecking the same enrollments in a different order leaves pending reminders alone.
+- **Workspace settings** keeps the selected weekly hours when another window changes an unrelated record. Review the value and choose **Save target**. **Workload** retains an open goal across room changes. If the earlier target actually saved, review the value and confirm a change explicitly.
+- Retrying a recurring plan or detached reminder in the same editor reuses its identifiers. Saving an untouched session preserves its position and revision. Controls for similar plans and reminders include the linked assignment when needed.
+- **Risk signals** identifies repeated local times by zone. Paste the full deadline, including its year and any displayed zone, to distinguish the two times. A temporary Student course focus no longer replaces the shared filter.
+- If a reply stalls, review the thread and keep the draft. When another tab has a matching submission, review that original request before retrying. A provider pause disables sending while it is active. If sign-out cannot be confirmed, the tab locks locally. On a shared device, sign out of ChatGPT too.
+- When an old read marker could refer to multiple learners or assignments, the affected alerts appear unread for review. Unambiguous older reads keep their status. This change affects in-app read markers only. It never queues or repeats a delivery.
+
+### Other save and navigation behavior
 
 - An unchanged Instructor record leaves the shared revision and pending deliveries alone. An edited task keeps the original instant unless you edit its deadline. For a repeated local time choose the intended occurrence. Study planner identifies the zones on sessions that cross a clock change.
 - If a grade or weekly goal loses its acknowledgement, Achieva checks the saved records under the same profile. It confirms only a matching change. A timed-out request releases the editor. Review unconfirmed changes before trying again. A manual send requires a matching receipt and is never resubmitted on its own.

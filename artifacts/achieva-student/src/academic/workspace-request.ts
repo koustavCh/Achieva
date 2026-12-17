@@ -1,42 +1,20 @@
 import { profileHeaders } from './profile-client.ts'
 import type { State } from './types.ts'
+import { boundedRequest } from './bounded-request.ts'
+export { WorkspaceTimeout } from './bounded-request.ts'
 
-export class WorkspaceTimeout extends Error {
-  constructor() {
-    super('The workspace took too long to respond. Check your connection and try again.')
-  }
-}
-
-// Bound headers and JSON together. A response arriving after the deadline
-// must never reach the caller, even if the transport ignores cancellation.
-export async function workspaceRequest(
+export function workspaceRequest(
   path: string,
   options: RequestInit,
-  controller = new AbortController(),
+  controller?: AbortController,
 ) {
-  const { signal } = controller
-  const timer = setTimeout(
-    () => controller.abort(new WorkspaceTimeout()),
-    options.method ? 20_000 : 12_000,
-  )
-  let cancel!: () => void
-  const cancelled = new Promise<never>((_, reject) => {
-    cancel = () => reject(signal.reason)
-    signal.addEventListener('abort', cancel, { once: true })
-  })
-  try {
-    signal.throwIfAborted()
-    const res = await Promise.race([fetch(path, { ...options, signal }), cancelled])
-    const skip =
+  return boundedRequest(path, options, {
+    controller,
+    skipBody: (res) =>
       res.status === 401 ||
       (res.status === 409 && path !== '/api/test-delivery') ||
-      (!options.method && !res.ok)
-    const body = skip ? undefined : await Promise.race([res.json(), cancelled])
-    return { res, body }
-  } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', cancel)
-  }
+      (!options.method && !res.ok),
+  })
 }
 
 export async function readWorkspace(

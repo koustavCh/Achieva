@@ -1,5 +1,5 @@
 import type { Data, Grade } from '../src/academic/types'
-import { object, Problem } from './validation'
+import { object, Problem, requireCurrentAlertId } from './validation'
 
 const writable = new Set([
   'students',
@@ -79,6 +79,7 @@ export function applyChanges(before: Data, input: unknown, ownAlerts?: ReadonlyS
       const [id, read, highSince] = entry
       if (typeof id !== 'string' || typeof read !== 'boolean' || changed.has(id))
         throw new Problem('Invalid or duplicate alert change.')
+      requireCurrentAlertId(id)
       if (ownAlerts && !ownAlerts.has(id))
         throw new Problem('Only your own study records can be changed.', 403)
       if (entry.length === 3 && (!id.startsWith('risk:') || !read || !Number.isSafeInteger(highSince)))

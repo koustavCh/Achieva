@@ -1,8 +1,9 @@
+import { taskAlertId } from '../src/academic/task-alert'
 import { studyPeersFor } from '../src/academic/study-circles'
 import { isAssigned, type Data, type Plan, type Reminder } from '../src/academic/types'
 import { studentTaskLabel } from '../src/academic/task-details'
 import { applyChanges } from './changes'
-import { object, Problem } from './validation'
+import { object, Problem, requireCurrentAlertId } from './validation'
 
 function requireOwn(condition: unknown): asserts condition {
   if (!condition) throw new Problem('Only your own study records can be changed.', 403)
@@ -33,8 +34,8 @@ function studentScope(data: Data, studentId: string) {
   }
   const alerts = new Set<string>()
   for (const task of tasks) {
-    alerts.add('due:' + studentId + ':' + task.id)
-    alerts.add('risk:' + studentId + ':' + task.id)
+    alerts.add(taskAlertId('due', studentId, task.id))
+    alerts.add(taskAlertId('risk', studentId, task.id))
   }
   return { student, courses, courseIds, tasks, taskIds, own, prefs, alerts }
 }
@@ -125,6 +126,7 @@ export function applyStudentChanges(data: Data, studentId: string, changes: unkn
   }
   if ('dismissed' in fields) {
     const next = fields.dismissed
+    if (Array.isArray(next)) next.forEach(requireCurrentAlertId)
     requireOwn(
       Array.isArray(next) &&
         next.every((key) => alerts.has(key)) &&
