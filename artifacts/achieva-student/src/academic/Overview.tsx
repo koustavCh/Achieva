@@ -27,10 +27,11 @@ import {
 import { CourseFilter } from './CourseFilter'
 import { initial, studentLabel } from './student-identity'
 import { includesCourse, matchesStudent } from './course-scope'
-import { sessionWhen, timeReferences } from './planner-time'
+import { repeatedTimes, sessionWhen, timeReferences } from './planner-time'
 import { setPlanDone } from './plan-actions'
 import { gradeEntryHint, pastDueTasks, percentShares, upcomingTasks } from './overview-data'
 import {
+  accountNames,
   averageGrade,
   meanLabel,
   kinds,
@@ -585,7 +586,11 @@ function TaskRows({ tasks, expanded = false }: { tasks: Task[]; expanded?: boole
                     day: 'numeric',
                     year: 'numeric',
                   }) + ' · '}
-                {due.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+                {due.toLocaleTimeString('en-US', {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  timeZoneName: repeatedTimes(due).length ? 'short' : undefined,
+                })}
               </>
             )}
           </span>
@@ -687,7 +692,8 @@ function UpcomingList({
   )
 }
 export function Overview() {
-  const { view, data, student, navigate, scope, save, busy } = useWorkspace()
+  const { view, data, student, navigate, scope, save, busy, profile } = useWorkspace()
+  const greetingName = profile?.role === 'student' ? accountNames.student : student?.name
   const { selected, list, grades, open, priority, high, upcoming, overdue, byId, now } =
     useOverview()
   const personal = view === 'student',
@@ -731,7 +737,7 @@ export function Overview() {
     <div className={personal ? 'overview studentOverview' : 'overview'}>
       <div className="pageHead">
         <div>
-          <h1>{personal ? 'Welcome, ' + student?.name.split(' ')[0] : 'Instructor overview'}</h1>
+          <h1>{personal ? 'Welcome, ' + greetingName?.split(' ')[0] : 'Instructor overview'}</h1>
           <p>
             {new Date().toLocaleDateString('en-US', {
               weekday: 'long',

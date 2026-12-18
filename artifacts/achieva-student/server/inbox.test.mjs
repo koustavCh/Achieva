@@ -847,3 +847,28 @@ test('a pause arriving after reservation still prevents dispatch and keeps the r
   assert.equal(provider.sends[0].headers.get('idempotency-key'), 'achieva-inbox/' + requestId)
   assert.deepEqual((await api(thread)).pending, [])
 })
+
+test('a Resend pause before the atomic reply insert leaves a new draft usable the next day', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { api, db, env, send, provider } = await setup(t)
+  const prepare = env.DB.prepare.bind(env.DB)
+  let paused = false
+  t.mock.method(env.DB, 'prepare', (sql) => {
+    if (!paused && /INSERT OR IGNORE INTO inbox_replies/i.test(sql)) {
+      paused = true
+      db.prepare('INSERT INTO mail_backoff (channel, retry_after) VALUES (?, ?)').run('resend', now + 5000)
+    }
+    return prepare(sql)
+  })
+  await send(reply, 429)
+  assert.equal(paused, true)
+  assert.equal(provider.retryAfter, '5')
+  assert.equal(provider.sends.length, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_replies').get().n, 0)
+  now += 24 * 3600000
+  const fresh = await openProfile(env.DB, 'owner', 'instructor', '')
+  const accepted = await api(thread + '/reply', 200, { token: fresh.token, body: reply })
+  assert.equal(accepted.requestId, requestId)
+  assert.equal(provider.sends.length, 1)
+})

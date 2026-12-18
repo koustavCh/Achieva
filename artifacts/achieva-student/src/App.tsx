@@ -55,7 +55,7 @@ import {
 } from 'lucide-react'
 import { Context, Modal, useMenuDismissal, useWorkspace, workspaceSearchKey } from './academic/workspace'
 import { initial, studentLabel } from './academic/student-identity'
-import { isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
+import { accountNames, isAssigned, type Data, type State, type View, type Workspace } from './academic/types'
 import {
   includesCourse,
   matchesStudent,
@@ -124,7 +124,9 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
   const personal = view === 'student',
     teach = view === 'instructor'
   const canPreview = w.profile.role === 'instructor'
-  const name = w.profile.role === 'student' ? 'Maya Patel' : personal ? student?.name || 'Student' : 'Prof Zheng'
+  const previewing = canPreview && personal
+  const name = previewing ? student?.name || 'Student' : accountNames[w.profile.role]
+  const menuLabel = 'Account menu, ' + roleLabels[w.profile.role]
   const unread =
     personal && student
       ? unreadAlerts(data, student.id, w.risks, now, w.scope)
@@ -323,13 +325,16 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             <div className="acPopover">
               <button
                 ref={popover === 'role' ? menuTrigger : undefined}
-                aria-label={'Account menu, ' + roleLabels[w.profile.role]}
-                aria-describedby="account-display-name"
+                aria-label={menuLabel}
+                aria-labelledby="account-menu-label account-display-name"
                 aria-expanded={popover === 'role'}
                 className="acRole"
                 onClick={() => toggle('role')}
               >
-                <span className="acAvatar">{titleFor(name)}</span>
+                <span id="account-menu-label" hidden>
+                  {previewing ? menuLabel + ', previewing student' : menuLabel}
+                </span>
+                <span className="acAvatar" aria-hidden="true">{titleFor(name)}</span>
                 <span className="roleText">
                   <b id="account-display-name">{name}</b>
                   <span>{roleLabels[view]}</span>

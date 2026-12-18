@@ -1,4 +1,5 @@
-import { localInput, type Plan, type Reminder } from './types.ts'
+import { localInput, repeatedTimes, type Plan, type Reminder } from './types.ts'
+export { repeatedTimes }
 import { searchKey } from './student-identity.ts'
 
 export function suggestedStart(selected?: Date, now = new Date()) {
@@ -9,19 +10,6 @@ export function suggestedStart(selected?: Date, now = new Date()) {
   }
   const quarter = 15 * 60_000
   return new Date(Math.ceil((+now + 2 * quarter) / quarter) * quarter)
-}
-
-// Recover the other occurrence of a repeated local minute. Use the actual
-// offset change (which can be half an hour) and preserve any saved seconds.
-export function repeatedTimes(at: Date) {
-  if (!Number.isFinite(+at)) return []
-  for (const delta of [-86_400_000, 86_400_000]) {
-    const offset = new Date(+at + delta).getTimezoneOffset() - at.getTimezoneOffset()
-    if (!offset) continue
-    const other = new Date(+at + offset * 60_000)
-    if (localInput(other) === localInput(at)) return offset > 0 ? [at, other] : [other, at]
-  }
-  return []
 }
 
 // Keep each session's own occurrence of a repeated hour when shifting its

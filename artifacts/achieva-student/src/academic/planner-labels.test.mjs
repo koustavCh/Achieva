@@ -69,7 +69,13 @@ test('planner and alert actions disambiguate assessments even after an identical
       'Edit Study for ',
       'Delete Study for ',
     ]) {
-      const suffix = action.includes('Study for') ? ' · ' + sessionWhen(due) + ' · 45 min"' : '"'
+      const suffix = action.includes('Study for')
+        ? ' · ' + sessionWhen(due) + ' · 45 min"'
+        : action === 'Complete '
+          ? ' · Task"'
+          : action === 'Mark complete '
+            ? ' · Task checklist"'
+            : '"'
       assert.ok(planner.includes('aria-label="' + action + key + suffix), action + key)
     }
     assert.ok(planner.includes('45 min · ' + task.title + ' · ' + detail + '</small>'))
@@ -85,8 +91,8 @@ test('planner and alert actions disambiguate assessments even after an identical
     assert.ok(atDeadline.includes('<small class="study-warn">Overdue · ' + detail + '</small>'))
   }
   const remaining = render(Planner, [tasks[0].id])
-  assert.doesNotMatch(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref a123456"/)
-  assert.match(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref b123456"/)
+  assert.doesNotMatch(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref a123456 · Task checklist"/)
+  assert.match(remaining, /aria-label="Mark complete Reading quiz[^"]*Ref b123456 · Task checklist"/)
 })
 
 for (const role of ['student', 'instructor']) {

@@ -269,6 +269,8 @@ async function send(
            AND recipient=? COLLATE NOCASE
            AND ${normalizedBody('body')}=?
            AND (sent_at IS NULL OR sent_at>?)
+       ) AND NOT EXISTS (
+         SELECT 1 FROM mail_backoff WHERE channel='resend' AND retry_after>?
        )`,
       )
       .bind(
@@ -288,10 +290,14 @@ async function send(
         to,
         body.trim().replace(/\r\n?/g, '\n'),
         now - retryWindow,
+        now,
       )
       .run()
   }
   const reserved = await find()
+  // A pause published between preflight and the atomic insert must not
+  // start a new draft's retry window. Keep existing reservations intact.
+  if (!reserved) await assertMailReady(db)
   if (!reserved)
     throw new Problem(
       'An identical reply is already recorded. Refresh the thread to see its status or retry the original attempt.',

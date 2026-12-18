@@ -187,12 +187,30 @@ export type Workspace = State & {
   notify: (message: string) => void
   switchView: (view: View, studentId?: string) => void
 }
+// Login personas stay fixed. Instructor previews follow the selected roster record.
+export const accountNames = { instructor: 'Prof Zheng', student: 'Maya Patel' } as const
+
 export const id = () => crypto.randomUUID()
 export function localInput(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
+// Recover the other occurrence of a repeated local minute. Use the actual
+// offset change (which can be half an hour) and preserve any saved seconds.
+export function repeatedTimes(at: Date) {
+  if (!Number.isFinite(+at)) return []
+  for (const delta of [-86_400_000, 86_400_000]) {
+    const offset = new Date(+at + delta).getTimezoneOffset() - at.getTimezoneOffset()
+    if (!offset) continue
+    const other = new Date(+at + offset * 60_000)
+    if (localInput(other) === localInput(at)) return offset > 0 ? [at, other] : [other, at]
+  }
+  return []
+}
+
 export function dateLabel(iso: string) {
-  return new Date(iso).toLocaleString('en-US', {
+  const date = new Date(iso)
+  return date.toLocaleString('en-US', {
+    timeZoneName: repeatedTimes(date).length ? 'short' : undefined,
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
