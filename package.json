@@ -7,6 +7,8 @@
     "build": "pnpm run typecheck && pnpm -r --if-present run build && node scripts/build-achieva.mjs",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
+    "build:team": "pnpm --filter @workspace/achieva-student run build && node scripts/build-team.mjs",
+    "test:team": "pnpm run test:achieva && node --test team/*.test.mjs",
     "build:sites": "pnpm --filter @workspace/achieva-student run build && node scripts/build-achieva.mjs",
     "test:achieva": "node --test artifacts/achieva-student/src/academic/*.test.mjs artifacts/achieva-student/server/*.test.mjs",
     "db:generate": "pnpm --filter @workspace/db exec drizzle-kit generate --config sites.config.ts",

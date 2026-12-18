@@ -70,11 +70,25 @@ function reopenRescheduledAlerts(before: Data, after: Data) {
   after.dismissed = after.dismissed.filter((key) => dismissed.has(key))
 }
 
-async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
+export function initialWorkspace(recipient?: string): Data {
+  const data = seedData()
+  if (recipient) {
+    const linked = data.students.find(s => s.id === 'st-01')!
+    linked.id = 'team-student'
+    linked.email = recipient
+    linked.emailOptIn = false
+    delete linked.demo
+    for (const group of [data.grades, data.plans, data.reminders])
+      for (const row of group) if (row.studentId === 'st-01') row.studentId = linked.id
+  }
+  validate(data)
+  return data
+}
+
+export async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
   let row = await readStored(env.DB, owner)
   if (!row) {
-    const data = seedData()
-    validate(data)
+    const data = initialWorkspace(env.TEAM_RECIPIENT)
     const mail = reconcile(data, [], false)
     // Concurrent first visits never replace one another's workspace.
     const created = await env.DB.prepare(
@@ -91,7 +105,7 @@ async function read(env: ApiEnv, owner: string): Promise<Snapshot> {
   return row
 }
 
-// The caller supplies a trusted Sites identity and checks same-origin requests.
+// The caller supplies the verified identity and checks same-origin requests.
 // A profile grant can only narrow the permissions of that owner.
 export async function handleApi(
   request: Request,
@@ -109,15 +123,16 @@ export async function handleApi(
         await closeProfile(request, env.DB, userId)
         return Response.json({ ok: true }, { headers })
       }
+      if (env.TEAM_RECIPIENT) throw new Problem('Use team sign-in.', 403)
       const role = await checkLogin(request, env)
       const sid = role === 'student' ? 'st-01' : ''
       if (sid) studentData((await read(env, userId)).data, sid)
       const grant = await openProfile(env.DB, userId, role, sid)
       return Response.json(grant, { headers })
     }
-    const profile = await requireProfile(request, env.DB, userId)
+    const profile = await requireProfile(request, env.DB, userId, env.TEAM_RECIPIENT ? 'team-student' : 'st-01')
     const studentId = profile.studentId
-    const signedInEmail = request.headers.get('oai-authenticated-user-email')
+    const signedInEmail = env.TEAM_RECIPIENT ?? request.headers.get('oai-authenticated-user-email')
     if (path === '/api/inbox' || path.startsWith('/api/inbox/')) {
       if (profile.role !== 'instructor')
         throw new Problem('Only instructors can open the inbox.', 403)
@@ -162,7 +177,7 @@ export async function handleApi(
     let usedBytes: number
     if (request.method === 'GET') {
       if (studentId) {
-        let personal = studentData(state.data, studentId)
+        let personal = studentData(state.data, studentId, !!env.TEAM_RECIPIENT)
         if (since === String(state.version)) return new Response(null, { status: 204, headers })
         if (personal.riskReadAt) personal = riskSnapshot(personal, Date.now()).data
         return Response.json(
@@ -231,7 +246,7 @@ export async function handleApi(
         if (studentId) {
           if ('data' in body || !('changes' in body))
             throw new Problem('Only study record changes are allowed.', 403)
-          const merged = applyStudentChanges(state.data, studentId, body.changes)
+          const merged = applyStudentChanges(state.data, studentId, body.changes, !!env.TEAM_RECIPIENT)
           validate(merged, state.data)
           recordPlanCompletions(state.data, merged, now)
           reconcileReads(merged)
@@ -243,7 +258,7 @@ export async function handleApi(
             {
               profile,
               version: state.version,
-              data: studentData(state.data, studentId),
+              data: studentData(state.data, studentId, !!env.TEAM_RECIPIENT),
               mail: [],
               emailConfigured: false,
               ownerName: '',
@@ -256,6 +271,15 @@ export async function handleApi(
           body.data = applyChanges(state.data, body.changes)
         }
         validate(body.data, state.data)
+        if (env.TEAM_RECIPIENT) {
+          for (const learner of body.data.students) {
+            if (learner.emailOptIn && learner.email.toLowerCase() !== env.TEAM_RECIPIENT)
+              throw new Problem('Live tests can only go to your verified Rutgers address.')
+            if (learner.id === 'team-student' &&
+                (learner.demo || !state.data.students.some(s => s.id === learner.id)))
+              throw new Problem('Use Reset testing records to restore the linked Student login.')
+          }
+        }
         // Older clients may reorder otherwise identical memberships. Only
         // restore order after validating uniqueness and every course ID.
         if (body.data.students !== state.data.students) {
@@ -328,6 +352,7 @@ export async function handleApi(
         mail: await verifiedMail(state.mail, env, providerHold),
         emailConfigured,
         deliverySetup: deliverySetup(env, signedInEmail),
+        ...(env.TEAM_RECIPIENT ? { teamRecipient: env.TEAM_RECIPIENT } : {}),
         ownerName,
         storage: { usedBytes, maxBytes },
       } satisfies State,

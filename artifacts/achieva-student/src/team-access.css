@@ -1,0 +1,40 @@
+.teamAccessLink {
+  display: block;
+  min-height: 44px;
+  margin: 8px auto 0;
+  padding: 6px;
+  color: #304aba;
+  font-size: 0.91rem;
+  font-weight: 560;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.teamAccessLink:hover {
+  color: #1d328b;
+}
+.teamAccessLink + .entryPrivacy {
+  margin-top: 4px;
+}
+#teamRecovery {
+  margin-top: 16px;
+  color: #4e5b74;
+  font-size: 0.91rem;
+}
+#teamCode {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.15em;
+}
+.teamPassword code {
+  margin-left: 5px;
+  font-size: 1rem;
+}
+.teamPassword input {
+  font-family: ui-monospace, monospace;
+}
+.teamPassword [role='status'] {
+  display: block;
+  margin-top: 3px;
+  min-height: 1.5em;
+  font-size: 0.85rem;
+  color: #304aba;
+}

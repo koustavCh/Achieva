@@ -13,8 +13,10 @@ import {
 import { postHeaders } from './academic/profile-client'
 import { boundedRequest } from './academic/bounded-request'
 import './login.css'
+import { TeamAccess } from './TeamAccess'
 
 export function Login({ notice, onLogin }: { notice: string; onLogin: (token: string) => void }) {
+  const [activating, setActivating] = useState(false)
   const [userId, setId] = useState('')
   const [password, setPassword] = useState('')
   const [visible, reveal] = useState(false)
@@ -68,6 +70,10 @@ export function Login({ notice, onLogin }: { notice: string; onLogin: (token: st
       setBusy(false)
     }
   }
+  function backToLogin() {
+    setActivating(false)
+    requestAnimationFrame(() => user.current?.focus())
+  }
   return (
     <main className="entryPage">
       <section className="entryScene" aria-label="Achieva">
@@ -88,98 +94,115 @@ export function Login({ notice, onLogin }: { notice: string; onLogin: (token: st
       </section>
       <section className="entrySide" aria-labelledby="loginTitle">
         <div className="entryForm">
-          <h1 id="loginTitle">Welcome back</h1>
-          <p>Sign in to your Achieva workspace.</p>
-          <form onSubmit={login} noValidate aria-busy={busy}>
-            <fieldset disabled={busy}>
-              <legend>Choose a sample user ID</legend>
-              <div className="entryShortcuts">
-                <button
-                  type="button"
-                  aria-pressed={account === 'instructor'}
-                  onClick={() => pick('instructor')}
-                >
-                  <BookOpen size={19} />
-                  Instructor
+          {activating ? (
+            <TeamAccess onBack={backToLogin} />
+          ) : (
+            <>
+              <h1 id="loginTitle">Welcome back</h1>
+              <p>Sign in to your Achieva testing workspace.</p>
+              <form onSubmit={login} noValidate aria-busy={busy}>
+                <fieldset disabled={busy}>
+                  <legend>Choose your profile</legend>
+                  <div className="entryShortcuts">
+                    <button
+                      type="button"
+                      aria-pressed={account === 'instructor'}
+                      onClick={() => pick('instructor')}
+                    >
+                      <BookOpen size={19} />
+                      Instructor
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={account === 'student'}
+                      onClick={() => pick('student')}
+                    >
+                      <GraduationCap size={21} />
+                      Student
+                    </button>
+                  </div>
+                </fieldset>
+                <label htmlFor="achUser">User ID</label>
+                <div className="entryField">
+                  <UserRound size={19} aria-hidden="true" />
+                  <input
+                    id="achUser"
+                    ref={user}
+                    name="username"
+                    autoCapitalize="none"
+                    autoComplete="username"
+                    spellCheck={false}
+                    required
+                    maxLength={100}
+                    value={userId}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setId(e.target.value)
+                      setError('')
+                    }}
+                    placeholder="Enter your user ID"
+                  />
+                </div>
+                <label htmlFor="achPassword">Password</label>
+                <div className="entryField">
+                  <KeyRound size={19} aria-hidden="true" />
+                  <input
+                    id="achPassword"
+                    ref={secret}
+                    name="password"
+                    autoComplete="current-password"
+                    type={visible ? 'text' : 'password'}
+                    value={password}
+                    required
+                    maxLength={256}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setPassword(e.target.value)
+                      setError('')
+                    }}
+                    placeholder="Enter your password"
+                  />
+                  <button
+                    type="button"
+                    aria-label={visible ? 'Hide password' : 'Show password'}
+                    disabled={busy}
+                    onClick={() => reveal((v) => !v)}
+                  >
+                    {visible ? <EyeOff size={19} /> : <Eye size={19} />}
+                  </button>
+                </div>
+                {error && (
+                  <p className="entryError" role="alert">
+                    <CircleAlert size={17} />
+                    {error}
+                  </p>
+                )}
+                <button type="submit" className="entrySubmit" disabled={busy}>
+                  {busy ? 'Signing in…' : 'Sign in'}
+                  {!busy && <ArrowRight size={18} />}
                 </button>
-                <button
-                  type="button"
-                  aria-pressed={account === 'student'}
-                  onClick={() => pick('student')}
-                >
-                  <GraduationCap size={21} />
-                  Student
-                </button>
-              </div>
-            </fieldset>
-            <label htmlFor="achUser">User ID</label>
-            <div className="entryField">
-              <UserRound size={19} aria-hidden="true" />
-              <input
-                id="achUser"
-                ref={user}
-                name="username"
-                autoCapitalize="none"
-                autoComplete="username"
-                spellCheck={false}
-                required
-                maxLength={100}
-                value={userId}
-                disabled={busy}
-                onChange={(e) => {
-                  setId(e.target.value)
-                  setError('')
-                }}
-                placeholder="Enter your user ID"
-              />
-            </div>
-            <label htmlFor="achPassword">Password</label>
-            <div className="entryField">
-              <KeyRound size={19} aria-hidden="true" />
-              <input
-                id="achPassword"
-                ref={secret}
-                name="password"
-                autoComplete="current-password"
-                type={visible ? 'text' : 'password'}
-                value={password}
-                required
-                maxLength={256}
-                disabled={busy}
-                onChange={(e) => {
-                  setPassword(e.target.value)
-                  setError('')
-                }}
-                placeholder="Enter your password"
-              />
+              </form>
               <button
                 type="button"
-                aria-label={visible ? 'Hide password' : 'Show password'}
+                className="teamAccessLink"
                 disabled={busy}
-                onClick={() => reveal((v) => !v)}
+                onClick={() => {
+                  setPassword('')
+                  setId('')
+                  setError('')
+                  reveal(false)
+                  setActivating(true)
+                }}
               >
-                {visible ? <EyeOff size={19} /> : <Eye size={19} />}
+                Activate or recover access
               </button>
-            </div>
-            {error && (
-              <p className="entryError" role="alert">
-                <CircleAlert size={17} />
-                {error}
-              </p>
-            )}
-            <button type="submit" className="entrySubmit" disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign in'}
-              {!busy && <ArrowRight size={18} />}
-            </button>
-          </form>
-          <div className="entryPrivacy">
-            <ShieldCheck size={17} />
-            Private workspace
-          </div>
+              <div className="entryPrivacy">
+                <ShieldCheck size={17} />
+                Private workspace
+              </div>
+            </>
+          )}
         </div>
-        <a className="entrySignout" href="/signout-with-chatgpt?return_to=/" target="_top">
-          Sign out of ChatGPT
-        </a>
       </section>
     </main>
   )

@@ -1013,7 +1013,7 @@ export function Cohorts() {
   const visible = enrolled.filter((c) => includesCourse(scope, c.id))
   const membership = (sid: string, cid: string) =>
     data.preferences[sid + ':circle:' + cid] === 'yes'
-  const rosterPreview = profile.role === 'instructor' && !student.demo
+  const rosterPreview = profile.role === 'instructor' && !student.demo && student.id !== 'team-student'
   const directory = data.studyPeers ??
     studyPeersFor(data, student.id, new Set(enrolled.map((c) => c.id)), rosterPreview)
   const peers = directory.filter((s) => visible.some((c) => s.courseIds.includes(c.id)))

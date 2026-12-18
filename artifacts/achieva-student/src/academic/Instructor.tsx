@@ -337,7 +337,7 @@ function StudentEditor({
   search: string
   onSaved: (student: Student) => void
 }) {
-  const { data, catalog, courseId, scope, save, busy, emailConfigured } = useWorkspace()
+  const { data, catalog, courseId, scope, save, busy, emailConfigured, teamRecipient } = useWorkspace()
   const [record, setRecord] = useState<Student>(
     () =>
       original ?? {
@@ -431,6 +431,9 @@ function StudentEditor({
             <strong>{abbreviatedName(record.name) || 'the abbreviated name'}</strong> in Cohorts.
             Use a fictional name.
           </p>
+        )}
+        {record.id === 'team-student' && (
+          <p className="insHelp">Linked to your Student login. Use your verified Rutgers email to test reminders.</p>
         )}
         <label className="field">
           Email address
@@ -533,6 +536,11 @@ function StudentEditor({
         )}
         {isSample ? (
           <p className="insHelp">Sample student. Email delivery is disabled for this record.</p>
+        ) : teamRecipient && email !== teamRecipient ? (
+          <p className="insHelp">
+            Only your verified Rutgers address can receive email. Other addresses stay in preview.
+            {original?.emailOptIn && ' Saving this change will turn off consent.'}
+          </p>
         ) : changedAddress ? (
           <p className="insHelp">
             Changing the address turns off risk email. Save the new address first, then request
@@ -733,10 +741,10 @@ export function Students() {
       bulk: ids.length > 1,
       detail: (
         <>
-          {targets.some((s) => s.id === 'st-01' && s.demo) && (
+          {targets.some((s) => s.id === 'team-student' || (s.id === 'st-01' && s.demo)) && (
             <p className="insWarning">
-              This includes the learner linked to the Student sample login. Deleting that record
-              will disable the sample login.
+              This includes the learner linked to the Student login. Deleting that record disables
+              the login until the testing records are reset.
             </p>
           )}
           <ul className="insDeleteList" aria-label="Students to remove">

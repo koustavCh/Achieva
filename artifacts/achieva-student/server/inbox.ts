@@ -1,3 +1,10 @@
+import {
+  claimTeamSend,
+  checkRecipient,
+  grantMailAccess,
+  requireMailAccess,
+  teamMailbox,
+} from './team-mail'
 import { replySubject, type InboxPage, type InboxReply } from '../src/academic/inbox-types'
 import { getInbound, listInbound, type InboundMessage } from './inbound'
 import { connect, connectionStatus, readKey, type InboxEnv, type Mailbox } from './inbox-connection'
@@ -62,7 +69,7 @@ async function payload(request: Request, fields: string[], limit: number) {
 
 async function list(box: Mailbox, key: string, after?: string): Promise<InboxPage> {
   const { db, owner, address } = box
-  const { messages, next } = await listInbound(key, address, after, db)
+  const { messages, next } = await listInbound(key, address, after, db, teamMailbox(box.env))
   const ids = messages.map((m) => m.id)
   if (ids.length) {
     // At most 25 IDs per page. Never query unrelated correspondence.
@@ -89,7 +96,9 @@ async function list(box: Mailbox, key: string, after?: string): Promise<InboxPag
 
 async function detail(box: Mailbox, key: string, id: string, env: Provider) {
   const { db, owner, address } = box
-  const inbound = await getInbound(key, address, id, db)
+  const team = teamMailbox(env)
+  const inbound = await getInbound(key, address, id, db, team)
+  if (team) await grantMailAccess(team, 'opened', id)
   const { messageId, references, ...message } = inbound
   const [read, rows] = await Promise.all([
     db
@@ -105,7 +114,9 @@ async function detail(box: Mailbox, key: string, id: string, env: Provider) {
       .bind(owner, address, id)
       .all(),
   ])
-  const attempts = rows.results as StoredReply[]
+  const attempts = (rows.results as StoredReply[]).filter(
+    (r) => !team || r.recipient.toLowerCase() === team.recipient,
+  )
   const replies = attempts.filter((r) => r.sent_at !== null).map(reply)
   const pending = await Promise.all(
     attempts.filter((r) => r.sent_at === null).map(async (r) => {
@@ -155,8 +166,16 @@ const unsafeRetry = () =>
     409,
   )
 
-async function dispatch(db: Database, env: Provider, body: string, requestId: string) {
+async function dispatch(
+  db: Database,
+  env: Provider,
+  body: string,
+  requestId: string,
+  expires: number,
+) {
   try {
+    const scope = await claimTeamSend(env, body)
+    if (Date.now() >= expires) throw unsafeRetry()
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       redirect: 'manual',
@@ -165,7 +184,7 @@ async function dispatch(db: Database, env: Provider, body: string, requestId: st
         Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
         'Content-Type': 'application/json',
         'User-Agent': 'Achieva/1.0',
-        'Idempotency-Key': 'achieva-inbox/' + requestId,
+        'Idempotency-Key': 'achieva-inbox/' + scope + requestId,
       },
       body,
     })
@@ -204,6 +223,8 @@ async function send(
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)
   )
     throw new Problem('Check the recipient and enter a reply of up to 5,000 characters.')
+  const team = teamMailbox(env)
+  checkRecipient(team, to)
   const { db, owner, address } = box
   const find = async () =>
     (await db
@@ -240,7 +261,7 @@ async function send(
   // provider preflight or database reservation, including manual retries.
   await assertMailReady(db)
   // Re-read server-side. Client fields can confirm a destination, never set it.
-  const message = await getInbound(key, address, id, db)
+  const message = await getInbound(key, address, id, db, team)
   if (!message.replyTo || message.replyTo !== to)
     throw new Problem(
       'The reply address is unavailable or has changed. Refresh and review it again.',
@@ -304,7 +325,13 @@ async function send(
   // One durable reservation and one provider idempotency key per reviewed
   // draft. Ambiguous failures are safe to retry inside the provider window.
   if (reserved.payload_digest !== digest) throw unsafeRetry()
-  const receipt = await dispatch(db, env, serialized, reserved.request_id)
+  const receipt = await dispatch(
+    db,
+    env,
+    serialized,
+    reserved.request_id,
+    reserved.created_at + retryWindow,
+  )
   await db
     .prepare(
       'UPDATE inbox_replies SET sent_at=?, receipt=? WHERE owner_id=? AND mailbox=? AND request_id=? AND sent_at IS NULL',
@@ -327,6 +354,7 @@ export async function inbox(
     throw new Problem('This inbox is private to its owner.', 403)
   if (!configured(env))
     throw new Problem('Configure a verified Achieva sender before using the inbox.', 503)
+  const team = teamMailbox(env)
   const box = { owner, address: senderAddress(env), db: env.DB, env }
   const url = new URL(request.url)
   const [, , , id, action, ...extra] = url.pathname.split('/')
@@ -343,6 +371,7 @@ export async function inbox(
     return send(box, env, key, id, await payload(request, ['body', 'requestId', 'to'], 32_768))
   if (action === 'read') {
     await payload(request, [], 64)
+    if (team) await requireMailAccess(team, 'opened', id)
     // This is only an owner-private local flag. It does not grant access to
     // content, mark anything at Resend or require a second provider read.
     await box.db

@@ -92,6 +92,7 @@ export async function requireProfile(
   request: Request,
   db: Database,
   owner: string,
+  linkedId = 'st-01',
 ): Promise<Profile> {
   const hash = await fingerprint(request)
   const row =
@@ -106,7 +107,7 @@ export async function requireProfile(
     !row ||
     !(
       (row.role === 'instructor' && row.studentId === '') ||
-      (row.role === 'student' && row.studentId === 'st-01')
+      (row.role === 'student' && row.studentId === linkedId)
     )
   )
     throw new Problem('Please sign in to Achieva again.', 401)

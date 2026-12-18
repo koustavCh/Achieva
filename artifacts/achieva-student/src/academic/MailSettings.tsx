@@ -4,7 +4,7 @@ import { deliveryCounts } from './mail-policy'
 import { Modal, useWorkspace } from './workspace'
 
 export function MailSettings({ close }: { close: () => void }) {
-  const { data, save, emailConfigured, busy, deliverySetup: setup, testDelivery, providerHold } =
+  const { data, save, emailConfigured, busy, deliverySetup: setup, testDelivery, providerHold, teamRecipient } =
     useWorkspace()
   const [code, setCode] = useState('')
   const [issue, setIssue] = useState('')
@@ -100,6 +100,12 @@ export function MailSettings({ close }: { close: () => void }) {
         {setup && (
           <div className="mailCheck">
             <strong>Test email delivery</strong>
+            {teamRecipient && (
+              <p>
+                This test goes only to {teamRecipient}. Reply from that exact address without
+                adding other recipients, then open Emails → Inbox and select Refresh.
+              </p>
+            )}
             {!ready && (
               <p>
                 {!setup.keyPresent && (

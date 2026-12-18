@@ -12,11 +12,13 @@ function requireOwn(condition: unknown): asserts condition {
 // Use the same active enrollment and deadline checks for reads and writes.
 // An archived section's history stays on the server, even when it was the
 // student's only enrollment. A removed sample account never changes identity.
-function studentScope(data: Data, studentId: string) {
-  const student = data.students.find((s) => s.id === studentId && s.demo === true)
+function studentScope(data: Data, studentId: string, team: boolean) {
+  const student = data.students.find((s) => s.id === studentId &&
+    (team ? studentId === 'team-student' && !s.demo : s.demo === true))
   if (!student)
     throw new Problem(
-      'This sample student is unavailable. Sign in as an instructor to review the roster.',
+      team ? 'This Student login is unavailable. Use Instructor workspace settings to reset your testing records.'
+        : 'This sample student is unavailable. Sign in as an instructor to review the roster.',
       403,
     )
   const courses = data.courses.filter((c) => !c.archived && student.courseIds.includes(c.id))
@@ -40,10 +42,11 @@ function studentScope(data: Data, studentId: string) {
   return { student, courses, courseIds, tasks, taskIds, own, prefs, alerts }
 }
 
-export function studentData(data: Data, studentId: string): Data {
+export function studentData(data: Data, studentId: string, team = false): Data {
   const { student, courses, courseIds, tasks, taskIds, own, prefs, alerts } = studentScope(
     data,
     studentId,
+    team,
   )
   const reads = Object.entries(data.riskReadAt ?? {}).filter(([key]) => alerts.has(key))
   // The sample Study circles screen needs shared group labels and counts.
@@ -95,8 +98,8 @@ const targets = new Set(['4', '6', '8', '10', '12', '14', '16', '18', '20', '24'
 // A changed collection replaces only the visible student's part of it. Keep
 // all other records (including hidden history) in the original owner snapshot.
 // The API validates the resulting full snapshot before committing the write.
-export function applyStudentChanges(data: Data, studentId: string, changes: unknown): Data {
-  const { taskIds, own, prefs, alerts } = studentScope(data, studentId)
+export function applyStudentChanges(data: Data, studentId: string, changes: unknown, team = false): Data {
+  const { taskIds, own, prefs, alerts } = studentScope(data, studentId, team)
   requireOwn(object(changes) && object(changes.fields) && Array.isArray(changes.grades))
   const fields = changes.fields
   requireOwn(changes.grades.length === 0 && Object.keys(fields).every((key) => writable.has(key)))

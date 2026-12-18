@@ -1,3 +1,4 @@
+import { TeamReset } from './academic/TeamReset'
 import { Login } from './Login'
 import { boundedRequest } from './academic/bounded-request'
 import {
@@ -116,6 +117,7 @@ function titleFor(value: string) {
 function Shell({ route, visit, logout }: { route: string; visit: number; logout: () => void }) {
   const w = useWorkspace(),
     { student, data, view, ownerName, switchView, navigate } = w
+  const [resetPending, setResetPending] = useState(false)
   const [popover, setPop] = useState(''),
     [search, setSearch] = useState(''),
     [limit, setLimit] = useState(searchBatch),
@@ -517,13 +519,13 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
         </Modal>
       )}
       {dialog === 'settings' && (
-        <Modal title="Workspace settings" onClose={() => setDialog('')}>
+        <Modal title="Workspace settings" onClose={() => { if (!resetPending) setDialog('') }}>
           <div className="acSettings">
             <h3>Private access</h3>
             <p>
               {canPreview
                 ? 'Signed in as Instructor. Student previews use the selected learner’s actual records. Changes made in a preview are saved.'
-                : 'Signed in as Student. Your grades, plans and alerts belong to your sample profile.'}{' '}
+                : 'Signed in as Student. Your grades, plans and alerts belong to your testing profile.'}{' '}
               Sign out to change accounts.
             </p>
             {teach && w.storage && (
@@ -545,10 +547,11 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
             <h3>Data and notifications</h3>
             <p>
               {canPreview
-                ? 'Sample student emails are always previews.'
-                : 'Your sample profile does not send live emails.'}{' '}
+                ? 'Only your verified Rutgers address can receive live test messages. Sample records stay in preview.'
+                : 'Only the Instructor can enable email delivery to your verified address.'}{' '}
               The risk estimates use an illustrative model fitted to synthetic data.
             </p>
+            {teach && w.teamRecipient && <TeamReset version={w.version} disabled={w.busy} onPending={setResetPending} />}
             {personal && student && (
               <label className="field">
                 Weekly study target
@@ -571,7 +574,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
               </p>
             )}
             <div className="actions">
-              <button className="btn" onClick={() => setDialog('')}>
+              <button className="btn" disabled={resetPending} onClick={() => setDialog('')}>
                 Close
               </button>
               {selectedTarget && (
@@ -580,7 +583,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
                 </button>
               )}
               {teach && (
-                <button className="btn primary" onClick={openRiskEmails}>
+                <button className="btn primary" disabled={resetPending} onClick={openRiskEmails}>
                   Manage risk emails
                 </button>
               )}
@@ -635,7 +638,7 @@ export default function App() {
 
 function sessionNotice(status: number) {
   return status === 403
-    ? 'The sample student is no longer available. Sign in as Instructor to review the roster.'
+    ? 'The linked student is unavailable. Use Instructor workspace settings to reset your testing records.'
     : 'Your session expired. Please sign in again.'
 }
 
@@ -1322,7 +1325,7 @@ function WorkspaceSession({ token, leave }: { token: string; leave: (reason?: st
       leave()
     } catch {
       // Close this tab's local profile even when the server cannot confirm revocation.
-      leave('This tab was locked. Server sign-out is unconfirmed. On a shared device, sign out of ChatGPT too.')
+      leave('This tab was locked. Server sign-out is unconfirmed. Close this tab on a shared device.')
     } finally {
       lock.current = false
       setBusy(false)

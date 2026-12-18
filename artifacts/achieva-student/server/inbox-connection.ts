@@ -3,6 +3,7 @@ import type { Database } from './storage'
 import { Problem } from './validation'
 
 export type InboxEnv = {
+  TEAM_RECIPIENT?: string
   ACHIEVA_INBOX_OWNER?: string
   ACHIEVA_INBOX_WRAP_KEY?: string
   RESEND_INBOX_API_KEY?: string
@@ -37,7 +38,9 @@ async function connection({ db, owner, address }: Mailbox) {
 }
 
 export async function connectionStatus(box: Mailbox) {
-  if (box.env.RESEND_INBOX_API_KEY?.trim() || (await connection(box))) return { connected: true }
+  if (box.env.RESEND_INBOX_API_KEY?.trim()) return { connected: true }
+  if ('TEAM_RECIPIENT' in box.env) throw unavailable()
+  if (await connection(box)) return { connected: true }
   await wrappingKey(box.env)
   return { connected: false }
 }
@@ -45,6 +48,8 @@ export async function connectionStatus(box: Mailbox) {
 // Only a signed-in instructor at the configured owner ID can initialize an
 // empty slot. Neither reading an existing secret nor overwriting it is exposed.
 export async function connect(box: Mailbox, key: unknown) {
+  if ('TEAM_RECIPIENT' in box.env)
+    throw new Problem('The team inbox connection is managed by the site owner.', 403)
   const conflict = () => new Problem('This inbox is already connected. Refresh to continue.', 409)
   if ((await connectionStatus(box)).connected) throw conflict()
   if (typeof key !== 'string' || !/^re_[a-zA-Z0-9_-]{16,190}$/.test(key))
@@ -69,6 +74,7 @@ export async function connect(box: Mailbox, key: unknown) {
 export async function readKey(box: Mailbox) {
   const dedicated = box.env.RESEND_INBOX_API_KEY?.trim()
   if (dedicated) return dedicated
+  if ('TEAM_RECIPIENT' in box.env) throw unavailable()
   const row = await connection(box)
   if (!row) throw unavailable()
   try {

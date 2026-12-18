@@ -1,3 +1,4 @@
+import { grantMailAccess, requireMailAccess, type TeamMailbox } from './team-mail'
 import type { InboxMessage, InboxSummary } from '../src/academic/inbox-types'
 import { rateLimitProblem, recordMailLimit } from './mail-backoff'
 import type { Database } from './storage'
@@ -102,7 +103,7 @@ function address(value: unknown) {
 
 type Item = Record<string, unknown>
 
-function summary(item: unknown, mailbox: string): InboxSummary | null {
+function summary(item: unknown, mailbox: string, team?: TeamMailbox): InboxSummary | null {
   // Never rely on the provider's list filter alone. The detail endpoint is
   // account-wide and can also return mail addressed to other domains.
   if (
@@ -111,13 +112,21 @@ function summary(item: unknown, mailbox: string): InboxSummary | null {
     !item.to.some((value) => address(value)?.email.toLowerCase() === mailbox.toLowerCase())
   )
     return null
+  const sender = address(item.from)
+  if (
+    team &&
+    (mailbox !== team.mailbox ||
+      sender?.email.toLowerCase() !== team.recipient ||
+      item.to.length !== 1 ||
+      [item.cc, item.bcc].some((v) => v != null && (!Array.isArray(v) || v.length > 0)))
+  )
+    return null
   if (
     !uuid(item.id) ||
     typeof item.created_at !== 'string' ||
     !Number.isFinite(Date.parse(item.created_at))
   )
     throw invalidResponse()
-  const sender = address(item.from)
   return {
     id: item.id,
     from: sender?.name ?? 'Unknown sender',
@@ -133,10 +142,12 @@ export async function listInbound(
   mailbox: string,
   after?: string,
   db?: Database,
+  team?: TeamMailbox,
 ): Promise<{ messages: InboxSummary[]; next: string | null }> {
   const query = new URLSearchParams({ to: mailbox, limit: String(pageSize) })
   if (after !== undefined) {
     if (!uuid(after)) throw new Problem('Invalid inbox cursor.', 400)
+    if (team) after = await requireMailAccess(team, 'cursor', after)
     query.set('after', after)
   }
   const result = await receive(key, mailbox, '?' + query, db)
@@ -148,12 +159,20 @@ export async function listInbound(
     throw invalidResponse()
   const messages: InboxSummary[] = []
   for (const item of result.data) {
-    const row = summary(item, mailbox)
+    const row = summary(item, mailbox, team)
     if (row) messages.push(row)
   }
   // A cursor must never reveal an ID belonging to another mailbox.
-  const next = result.has_more ? (messages.at(-1)?.id ?? null) : null
-  if (next && next === after) throw invalidResponse()
+  let next: string | null = null
+  if (result.has_more && team) {
+    // Do not strand a valid older reply behind a full page of unrelated mail.
+    const tail = result.data.at(-1)
+    if (!object(tail) || !uuid(tail.id) || tail.id === after) throw invalidResponse()
+    next = await grantMailAccess(team, 'cursor', tail.id)
+  } else if (result.has_more) {
+    next = messages.at(-1)?.id ?? null
+    if (next && next === after) throw invalidResponse()
+  }
   return { messages, next }
 }
 
@@ -248,11 +267,12 @@ export async function getInbound(
   mailbox: string,
   id: string,
   db?: Database,
+  team?: TeamMailbox,
 ): Promise<InboundMessage> {
   if (!uuid(id)) throw new Problem('Invalid message ID.', 400)
   // CID references keep inline images out of the response body.
   const item = await receive(key, mailbox, '/' + id + '?html_format=cid', db)
-  const row = summary(item, mailbox)
+  const row = summary(item, mailbox, team)
   if (!row || row.id !== id) throw missing()
   const text = (
     typeof item.text === 'string' && item.text.trim()
@@ -265,6 +285,7 @@ export async function getInbound(
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
     .trim()
   const original = messageId(item.message_id || header(item, 'message-id'))
+  const target = replyDestination(item, row.fromAddress, mailbox)
   return {
     ...row,
     text: text.slice(0, maxText),
@@ -275,7 +296,7 @@ export async function getInbound(
           size: Number.isSafeInteger(file?.size) && file.size >= 0 ? file.size : null,
         }))
       : [],
-    replyTo: replyDestination(item, row.fromAddress, mailbox),
+    replyTo: team && target?.toLowerCase() !== team.recipient ? null : target,
     messageId: original,
     references: references(header(item, 'references'), original),
   }

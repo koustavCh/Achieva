@@ -1,5 +1,5 @@
+import { claimTeamSend, checkRecipient, teamMailbox, type TeamMailEnv } from './team-mail'
 import { assertMailReady, heldUntil, rateLimitProblem, recordMailLimit } from './mail-backoff'
-import type { Database } from './storage'
 import { payloadDigest } from './mail-payload'
 import { normalizedEmail } from '../src/academic/student-email'
 import { searchKey } from '../src/academic/student-identity'
@@ -24,11 +24,8 @@ import {
 } from '../src/academic/types'
 import { Problem, validEmail, object } from './validation'
 
-export type Provider = {
-  DB?: Database
+export type Provider = TeamMailEnv & {
   RESEND_API_KEY?: string
-  ALERT_FROM?: string
-  ACHIEVA_TEST_TO?: string
 }
 
 // A rename also replaces unsent previews. Retain earlier titles once per task,
@@ -64,7 +61,7 @@ export function configured(env: Provider) {
 }
 
 export function testInbox(env: Provider, signedInEmail: string | null) {
-  const email = (env.ACHIEVA_TEST_TO ?? signedInEmail)?.trim()
+  const email = (teamMailbox(env)?.recipient ?? env.ACHIEVA_TEST_TO ?? signedInEmail)?.trim()
   return validEmail(email) ? email : undefined
 }
 
@@ -359,6 +356,7 @@ function mailPayload(env: Provider, message: Pick<Mail, 'to' | 'subject' | 'body
 // Bind new reservations to the exact request before the atomic write. Never
 // backfill an unresolved legacy attempt using the current sender settings.
 export async function reservePayload(entry: PendingMail, env: Provider) {
+  checkRecipient(teamMailbox(env), entry.to)
   const digest = await payloadDigest(mailPayload(env, entry))
   if (entry.retrying && entry.payloadDigest !== digest) throw new Problem(unsafePayload)
   entry.payloadDigest = digest
@@ -366,15 +364,23 @@ export async function reservePayload(entry: PendingMail, env: Provider) {
 
 // The owner check and student reminders use the same transport and receipt rules.
 // Never forward secrets on redirects or expose provider responses to the client.
-async function submitEmail(env: Provider, key: string, body: string) {
+async function submitEmail(
+  env: Provider,
+  key: string,
+  body: string,
+  latest?: number,
+) {
   try {
+    const scope = await claimTeamSend(env, body)
+    if (latest !== undefined && Date.now() >= latest)
+      return new Problem('The delivery window ended before submission. Review the reminder.', 409)
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + env.RESEND_API_KEY!.trim(),
         'Content-Type': 'application/json',
         'User-Agent': 'Achieva/1.0',
-        'Idempotency-Key': 'achieva/' + key,
+        'Idempotency-Key': 'achieva/' + scope + key,
       },
       body,
       // Workers without fetch_redirect_error reject 'error' before sending.
@@ -397,6 +403,7 @@ async function submitEmail(env: Provider, key: string, body: string) {
       return 'No delivery receipt was returned. Check the provider log.'
     return undefined
   } catch (error) {
+    if (error instanceof Problem) return error
     if (error instanceof Error && error.name === 'TimeoutError')
       return 'The email provider timed out. Check the provider log before retrying.'
     return 'Delivery could not be confirmed. Check the provider log before retrying.'
@@ -480,7 +487,14 @@ export async function deliver(entry: PendingMail, env: Provider) {
     entry.error = unsafePayload
     return
   }
-  const error = await submitEmail(env, entry.id, body)
+  const error = await submitEmail(
+    env,
+    entry.id,
+    body,
+    retrying
+      ? Math.min(sendBefore, Date.parse(entry.firstAttemptAt ?? entry.createdAt) + 23 * 3_600_000)
+      : sendBefore,
+  )
   if (error) {
     entry.status = 'failed'
     entry.error = error instanceof Problem ? error.message : error

@@ -138,6 +138,7 @@ export type Mail = {
 export type MailTarget = Pick<Mail, 'studentId' | 'taskId'> & { status: 'preview' | 'waiting' }
 export type Profile = { role: View; studentId: string; expiresAt: number }
 export type State = {
+  teamRecipient?: string
   profile: Profile
   storage?: { usedBytes: number; maxBytes: number }
   version: number
