@@ -102,7 +102,9 @@ export default {
         'Cache-Control': url.pathname.startsWith('/assets/')
           ? 'private, max-age=86400, immutable'
           : 'private, no-store',
-        'Referrer-Policy': 'no-referrer',
+        // A no-referrer document can send Origin: null on same-origin writes.
+        // Keep the required Origin and suppress referrers to other sites.
+        'Referrer-Policy': 'same-origin',
         'Content-Security-Policy':
           "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       },
