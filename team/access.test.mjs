@@ -63,6 +63,24 @@ function harness(t) {
     (await call('login', { userId: role, password: pair[role] }, null, status)).token
   return { sql, env, sent, call, ask, activate, login }
 }
+test('the app preserves Origin on same-site writes while refusing null and foreign origins', async (t) => {
+  const { call, env, sent } = harness(t)
+  for (const path of ['/', '/index.html', '/student']) {
+    const page = await worker.fetch(new Request(origin + path), env)
+    assert.equal(page.status, 200)
+    assert.equal(page.headers.get('Referrer-Policy'), 'same-origin')
+  }
+  for (const source of ['null', '', 'https://other.invalid']) {
+    await call('team/request', { email: first }, null, 403, {
+      Origin: source, 'Sec-Fetch-Site': 'same-origin',
+    })
+  }
+  assert.equal(sent.length, 0)
+  await call('team/request', { email: first }, null, 200, {
+    Origin: origin, 'Sec-Fetch-Site': 'same-origin',
+  })
+  assert.equal(sent.length, 1)
+})
 test('only allowlisted Rutgers identities receive a code. No access via identity headers', async (t) => {
   const { call, sent, env, sql } = harness(t)
   for (const email of ['stranger@rutgers.edu', 'other@example.org', first + '.invalid', '']) {
