@@ -115,7 +115,7 @@ function titleFor(value: string) {
 }
 function Shell({ route, visit, logout }: { route: string; visit: number; logout: () => void }) {
   const w = useWorkspace(),
-    { student, data, view, ownerName, switchView, navigate } = w
+    { student, data, view, switchView, navigate } = w
   const [popover, setPop] = useState(''),
     [search, setSearch] = useState(''),
     [limit, setLimit] = useState(searchBatch),
@@ -124,7 +124,7 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
   const personal = view === 'student',
     teach = view === 'instructor'
   const canPreview = w.profile.role === 'instructor'
-  const name = personal ? student?.name || 'Student' : ownerName || 'Workspace owner'
+  const name = w.profile.role === 'student' ? 'Maya Patel' : personal ? student?.name || 'Student' : 'Prof Zheng'
   const unread =
     personal && student
       ? unreadAlerts(data, student.id, w.risks, now, w.scope)
@@ -324,13 +324,14 @@ function Shell({ route, visit, logout }: { route: string; visit: number; logout:
               <button
                 ref={popover === 'role' ? menuTrigger : undefined}
                 aria-label={'Account menu, ' + roleLabels[w.profile.role]}
+                aria-describedby="account-display-name"
                 aria-expanded={popover === 'role'}
                 className="acRole"
                 onClick={() => toggle('role')}
               >
                 <span className="acAvatar">{titleFor(name)}</span>
                 <span className="roleText">
-                  <b>{name}</b>
+                  <b id="account-display-name">{name}</b>
                   <span>{roleLabels[view]}</span>
                 </span>
                 <ChevronDown size={16} />

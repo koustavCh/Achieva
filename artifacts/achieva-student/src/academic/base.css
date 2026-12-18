@@ -1077,10 +1077,17 @@ td {
     display: none;
   }
 }
-@media (max-width: 1170px) {
-  .roleText {
+@media (min-width: 1050px) and (max-width: 1170px), (max-width: 650px) {
+  .acAvatar,
+  .acRole > svg {
     display: none;
   }
+  .roleText b {
+    max-width: 5.75rem;
+    font-size: 0.8125rem;
+  }
+}
+@media (max-width: 1170px) {
   .acMetric {
     padding: 18px;
   }
@@ -1157,9 +1164,6 @@ td {
   .acMetric {
     padding: 15px;
   }
-  .roleText {
-    display: flex;
-  }
   .overviewGrid {
     grid-template-columns: minmax(0, 1fr) minmax(340px, 0.88fr);
   }
@@ -1207,10 +1211,6 @@ td {
   .acPage,
   .acBar {
     width: calc(100% - 32px);
-  }
-  .roleText,
-  .acRole > svg {
-    display: none;
   }
   .acRole {
     padding: 0;
