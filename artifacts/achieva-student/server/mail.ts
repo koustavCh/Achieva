@@ -1,4 +1,4 @@
-import { claimTeamSend, checkRecipient, teamMailbox, type TeamMailEnv } from './team-mail'
+import { TeamSendLimit, claimTeamSend, checkRecipient, teamMailbox, type TeamMailEnv } from './team-mail'
 import { assertMailReady, heldUntil, rateLimitProblem, recordMailLimit } from './mail-backoff'
 import { payloadDigest } from './mail-payload'
 import { normalizedEmail } from '../src/academic/student-email'
@@ -371,7 +371,7 @@ async function submitEmail(
   latest?: number,
 ) {
   try {
-    const scope = await claimTeamSend(env, body)
+    const { scope } = await claimTeamSend(env, body)
     if (latest !== undefined && Date.now() >= latest)
       return new Problem('The delivery window ended before submission. Review the reminder.', 409)
     const response = await fetch('https://api.resend.com/emails', {
@@ -480,6 +480,7 @@ export async function deliver(entry: PendingMail, env: Provider) {
     delete entry.failureReason
     return
   }
+  const failureReason = entry.failureReason
   delete entry.failureReason
   delete entry.retryAfter
   if ((retrying || entry.payloadDigest) && entry.payloadDigest !== digest) {
@@ -495,6 +496,16 @@ export async function deliver(entry: PendingMail, env: Provider) {
       ? Math.min(sendBefore, Date.parse(entry.firstAttemptAt ?? entry.createdAt) + 23 * 3_600_000)
       : sendBefore,
   )
+  if (error instanceof TeamSendLimit && error.retryAfter) {
+    // Another tab or batch member used the last slot after preflight.
+    // Retain prior provider uncertainty, but never manufacture a new attempt.
+    if (retrying) {
+      entry.retrying = true
+      entry.failureReason = failureReason
+    }
+    deferMail(entry, error.retryAfter)
+    return
+  }
   if (error) {
     entry.status = 'failed'
     entry.error = error instanceof Problem ? error.message : error

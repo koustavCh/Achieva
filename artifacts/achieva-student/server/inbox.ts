@@ -172,9 +172,9 @@ async function dispatch(
   body: string,
   requestId: string,
   expires: number,
+  scope: string,
 ) {
   try {
-    const scope = await claimTeamSend(env, body)
     if (Date.now() >= expires) throw unsafeRetry()
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -270,67 +270,85 @@ async function send(
   // Commit to the exact bytes sent, including sender display name and thread.
   const serialized = replyBody(env, message, to, body.trim())
   const digest = await payloadDigest(serialized)
-  // One atomic check and insert also covers two different browser tabs
-  // submitting a newly composed copy of the same reply. An unresolved attempt
-  // never becomes safe to replay just because the provider's key has expired.
-  if (!existing) {
-    // Do not label a fresh draft as attempted if another tab hit a limit
-    // while this one waited for its message to load.
-    await assertMailReady(db)
-    const now = Date.now()
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO inbox_replies
-        (owner_id, mailbox, request_id, message_id, recipient, body, created_at, payload_digest)
-       SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (
-        SELECT 1 FROM inbox_replies WHERE owner_id=? AND request_id=?
-       ) AND NOT EXISTS (
-        SELECT 1 FROM inbox_replies
-         WHERE owner_id=? AND mailbox=? AND message_id=?
-           AND recipient=? COLLATE NOCASE
-           AND ${normalizedBody('body')}=?
-           AND (sent_at IS NULL OR sent_at>?)
-       )`,
+  if (existing && existing.payload_digest !== digest) throw unsafeRetry()
+  // Claim this tester's hourly allowance before creating a pending reply.
+  // Only a genuine provider attempt should start the 23-hour retry window.
+  await assertMailReady(db)
+  const { scope, release } = await claimTeamSend(env, serialized)
+  let reserved: StoredReply | null
+  let ready = false
+  try {
+    // One atomic check and insert also covers two different browser tabs
+    // submitting a newly composed copy of the same reply. An unresolved attempt
+    // never becomes safe to replay just because the provider's key has expired.
+    if (!existing) {
+      const now = Date.now()
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO inbox_replies
+          (owner_id, mailbox, request_id, message_id, recipient, body, created_at, payload_digest)
+         SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+          SELECT 1 FROM inbox_replies WHERE owner_id=? AND request_id=?
+         ) AND NOT EXISTS (
+          SELECT 1 FROM inbox_replies
+           WHERE owner_id=? AND mailbox=? AND message_id=?
+             AND recipient=? COLLATE NOCASE
+             AND ${normalizedBody('body')}=?
+             AND (sent_at IS NULL OR sent_at>?)
+         ) AND NOT EXISTS (
+           SELECT 1 FROM mail_backoff WHERE channel='resend' AND retry_after>?
+         )`,
+        )
+        .bind(
+          owner,
+          address,
+          requestId,
+          id,
+          to,
+          body.trim(),
+          now,
+          digest,
+          owner,
+          requestId,
+          owner,
+          address,
+          id,
+          to,
+          body.trim().replace(/\r\n?/g, '\n'),
+          now - retryWindow,
+          now,
+        )
+        .run()
+    }
+    reserved = await find()
+    // A pause published between preflight and the atomic insert must not
+    // start a new draft's retry window. Keep existing reservations intact.
+    if (!reserved) await assertMailReady(db)
+    if (!reserved)
+      throw new Problem(
+        'An identical reply is already recorded. Refresh the thread to see its status or retry the original attempt.',
+        409,
       )
-      .bind(
-        owner,
-        address,
-        requestId,
-        id,
-        to,
-        body.trim(),
-        now,
-        digest,
-        owner,
-        requestId,
-        owner,
-        address,
-        id,
-        to,
-        body.trim().replace(/\r\n?/g, '\n'),
-        now - retryWindow,
-      )
-      .run()
+    // A different request may have been limited during the inbound read.
+    if (reserved.sent_at === null) await assertMailReady(db)
+    check(reserved)
+    if (reserved.sent_at !== null) return reply(reserved)
+    // One durable reservation and one provider idempotency key per reviewed
+    // draft. Ambiguous failures are safe to retry inside the provider window.
+    if (reserved.payload_digest !== digest) throw unsafeRetry()
+    ready = true
+  } finally {
+    // A duplicate, concurrent receipt or other preflight refusal makes no
+    // provider request. Never refund after dispatch, even on a lost receipt.
+    if (!ready && release) await release()
   }
-  const reserved = await find()
-  if (!reserved)
-    throw new Problem(
-      'An identical reply is already recorded. Refresh the thread to see its status or retry the original attempt.',
-      409,
-    )
-  // A different request may have been limited during the inbound read.
-  if (reserved.sent_at === null) await assertMailReady(db)
-  check(reserved)
-  if (reserved.sent_at !== null) return reply(reserved)
-  // One durable reservation and one provider idempotency key per reviewed
-  // draft. Ambiguous failures are safe to retry inside the provider window.
-  if (reserved.payload_digest !== digest) throw unsafeRetry()
   const receipt = await dispatch(
     db,
     env,
     serialized,
     reserved.request_id,
     reserved.created_at + retryWindow,
+    scope,
   )
   await db
     .prepare(

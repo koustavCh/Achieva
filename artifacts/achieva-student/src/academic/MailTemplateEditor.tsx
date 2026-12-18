@@ -8,8 +8,8 @@ import {
   type MailTemplate,
 } from './mail-template'
 import { Modal, useWorkspace } from './workspace'
-import { reminderDetail } from './task-details'
-import { dateLabel } from './types'
+import { reminderDetail, taskDeadline } from './task-details'
+import { termLabel } from './course-identity'
 
 export function MailTemplateEditor({
   close,
@@ -84,7 +84,7 @@ export function MailTemplateEditor({
                 const c = courses.get(t.courseId)!
                 return (
                   <option key={t.id} value={t.id}>
-                    {c.code} · {c.section} · {t.title} · {dateLabel(t.due)}
+                    {c.code} · Section {c.section} · {termLabel(c)} · {t.title} · {taskDeadline(t)}
                     {reminderDetail(t, tasks)}
                   </option>
                 )

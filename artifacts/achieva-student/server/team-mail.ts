@@ -50,9 +50,30 @@ export function checkRecipient(box: TeamMailbox | undefined, recipient: unknown)
 // upsert works even when several tabs submit at once. Fail closed on DB errors.
 const hour = 3_600_000
 const attemptsPerHour = 24
+// A local refusal is certain non-delivery. Never treat a provider response,
+// timeout or missing receipt as proof that a submission did not happen.
+export class TeamSendLimit extends Problem {
+  constructor(until: number) {
+    super('Your team email limit is reached. Try again after ' + new Date(until).toUTCString() + '.', 429, until)
+  }
+}
+
+// Surface this tester's limit to other tabs without pausing anyone else's mail.
+// This read is advisory. The atomic write below still arbitrates races.
+export async function teamSendHold(env: TeamMailEnv) {
+  const box = teamMailbox(env)
+  if (!box) return
+  const row = (await box.db
+    .prepare('SELECT hour_start FROM team_mail_limits WHERE owner_id=? AND attempts>=?')
+    .bind(box.owner, attemptsPerHour)
+    .first()) as { hour_start: number } | null
+  if (row && row.hour_start + hour > Date.now()) return row.hour_start + hour
+  return undefined
+}
+
 export async function claimTeamSend(env: TeamMailEnv, serialized: string) {
   const box = teamMailbox(env)
-  if (!box) return ''
+  if (!box) return { scope: '', release: undefined }
   const data: unknown = JSON.parse(serialized)
   if (
     !object(data) ||
@@ -78,14 +99,21 @@ export async function claimTeamSend(env: TeamMailEnv, serialized: string) {
     )
     .bind(box.owner, start, attemptsPerHour)
     .run()
-  if (result.meta.changes !== 1)
-    throw new Problem(
-      'Your team email limit is reached. Try again after ' + new Date(start + hour).toUTCString() + '.',
-      429,
-      start + hour,
-    )
+  if (result.meta.changes !== 1) throw new TeamSendLimit(start + hour)
   // Browser-generated reply IDs from two team members must never share a key.
-  return box.mailbox.split('@')[0] + '/'
+  return {
+    scope: box.mailbox.split('@')[0] + '/',
+    // Return only a slot for which no provider submission could have started.
+    // A late cancellation must never decrement the next hour's counter.
+    release: async () => {
+      await box.db
+        .prepare(
+          'UPDATE team_mail_limits SET attempts=attempts-1 WHERE owner_id=? AND hour_start=? AND attempts>0',
+        )
+        .bind(box.owner, start)
+        .run()
+    },
+  }
 }
 
 const proofLifetime = 8 * hour

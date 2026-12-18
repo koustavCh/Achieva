@@ -21,7 +21,7 @@ export function pauseAdvice(until: number) {
     timeZoneName: 'short',
   })
   return (
-    'The email provider reached its sending limit. Wait until ' +
+    'A sending limit was reached. Wait until ' +
     time +
     ' before trying again. Nothing sends automatically when the pause ends.'
   )

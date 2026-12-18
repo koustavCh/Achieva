@@ -207,3 +207,136 @@ test('reset is instructor-only, requires the current revision and cannot touch a
   assert.equal(after.data.students[0].emailOptIn, false)
   assert.deepEqual((await call('state', null, c)).data, other.data)
 })
+
+// Keep the clock fixed across asynchronous D1 operations. Use distinct test
+// codes so a random collision can never mask a stale replacement.
+function codeHarness(t) {
+  const start = Date.parse('2026-12-17T20:00:00Z')
+  let now = start
+  t.mock.method(Date, 'now', () => now)
+  const random = crypto.getRandomValues.bind(crypto)
+  let next = 10000000
+  t.mock.method(crypto, 'getRandomValues', (bytes) =>
+    bytes instanceof Uint32Array ? bytes.fill(next++) : random(bytes),
+  )
+  const { call, sql, sent, ask } = harness(t)
+  const at = (elapsed) => {
+    now = start + elapsed
+  }
+  const request = async (email = first) => {
+    assert.deepEqual(await call('team/request', { email }), { ok: true })
+  }
+  const use = (code, status) => call('team/activate', { email: first, code }, null, status)
+  const activeCode = () =>
+    sql.prepare('SELECT issued_at,attempts,challenge FROM team_members WHERE email=?').get(first)
+  return { at, request, use, activeCode, sent, ask }
+}
+
+test('requests during cooldown leave all remaining hourly code attempts available', async (t) => {
+  const { at, request, sent, ask } = codeHarness(t)
+  await ask()
+  for (const elapsed of [10000, 20000, 30000, 59999]) {
+    at(elapsed)
+    await request()
+    assert.equal(sent.length, 1)
+  }
+  for (const elapsed of [65000, 125000, 185000]) {
+    at(elapsed)
+    await ask()
+  }
+  for (const elapsed of [245000, 3599999]) {
+    at(elapsed)
+    await request()
+    assert.equal(sent.length, 4)
+  }
+  await ask(second)
+  at(3600000)
+  await ask()
+})
+
+test('simultaneous requests share one code slot and cooldown spans clock hours', async (t) => {
+  const { at, request, sent, ask } = codeHarness(t)
+  const burst = () => Promise.all(Array.from({ length: 10 }, () => request()))
+  at(3599999)
+  await burst()
+  assert.equal(sent.length, 1)
+  at(3600000)
+  await burst()
+  assert.equal(sent.length, 1)
+  at(3659999)
+  await ask()
+})
+
+for (const failure of [422, 429, 503, 'missing receipt', 'timeout']) {
+  test('a replacement with ' + failure + ' preserves the code, expiry and attempt budget', async (t) => {
+    const { at, request, use, activeCode, ask } = codeHarness(t)
+    const original = await ask()
+    await use('00000000', 400)
+    const before = activeCode()
+    assert.equal(before.attempts, 1)
+    at(120000)
+    globalThis.fetch.mock.mockImplementationOnce(async () => {
+      if (failure === 'timeout') throw new DOMException('Timed out', 'TimeoutError')
+      return Response.json({}, { status: typeof failure === 'number' ? failure : 200 })
+    })
+    await request()
+    assert.equal(globalThis.fetch.mock.callCount(), 2)
+    assert.deepEqual(activeCode(), before)
+    at(15 * 60000 - 1)
+    await use(original, 200)
+    await use(original, 400)
+  })
+}
+
+test('provider holds skip code requests without spending slots and failed submissions count', async (t) => {
+  const { at, request, sent, ask, use } = codeHarness(t)
+  const original = await ask()
+  at(60000)
+  globalThis.fetch.mock.mockImplementationOnce(async () =>
+    Response.json({}, { status: 429, headers: { 'Retry-After': '240' } }),
+  )
+  await request()
+  for (const elapsed of [120000, 180000, 240000]) {
+    at(elapsed)
+    await request()
+  }
+  assert.equal(globalThis.fetch.mock.callCount(), 2)
+  await use(original, 200)
+  at(300000)
+  await ask()
+  at(360000)
+  await ask()
+  at(420000)
+  await request()
+  assert.equal(globalThis.fetch.mock.callCount(), 4)
+  assert.equal(sent.length, 3)
+})
+
+test('a confirmed replacement supersedes the original and can be used only once', async (t) => {
+  const { at, ask, use } = codeHarness(t)
+  const original = await ask()
+  at(60000)
+  const replacement = await ask()
+  await use(original, 400)
+  await use(replacement, 200)
+  await use(replacement, 400)
+})
+
+test('a delayed provider response cannot supersede a newer confirmed code', async (t) => {
+  const { at, request, ask, use } = codeHarness(t)
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  globalThis.fetch.mock.mockImplementationOnce(async (_, options) => {
+    started.resolve(JSON.parse(options.body).text.match(/\b\d{8}\b/)[0])
+    await finish.promise
+    return Response.json({ id: 'delayed' })
+  })
+  const delayed = request()
+  const stale = await started.promise
+  at(65000)
+  const current = await ask()
+  finish.resolve()
+  await delayed
+  await use(stale, 400)
+  await use(current, 200)
+})

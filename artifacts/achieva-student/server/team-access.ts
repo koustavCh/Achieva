@@ -95,23 +95,38 @@ async function limited(env: TeamEnv, name: string, id: string, window: number, l
 }
 async function verifyMail(env: TeamEnv, email: string) {
   if (!configuredMembers(env).has(email)) return
-  const now = Date.now()
-  if (await limited(env, 'send-code', email, hour, 4)) return
   await assertMailReady(env.DB)
+  // A rolling, per-mailbox lease covers concurrent submissions, including
+  // across a clock-hour boundary. Leave the actual challenge untouched.
+  const lease = await mac(env, 'code-in-flight', email)
+  const now = Date.now()
+  const until = now + 60000
+  const reserved = await env.DB.prepare(
+    `INSERT INTO team_throttle(bucket,hits,expires_at)
+     SELECT ?,1,? WHERE NOT EXISTS (
+       SELECT 1 FROM team_members WHERE email=? AND issued_at>?
+     ) ON CONFLICT(bucket) DO UPDATE SET expires_at=excluded.expires_at
+       WHERE team_throttle.expires_at<=?`,
+  )
+    .bind(lease, until, email, now - 60000, now)
+    .run()
+  if (reserved.meta.changes !== 1) return
+  const release = env.DB.prepare('DELETE FROM team_throttle WHERE bucket=? AND expires_at=?').bind(
+    lease,
+    until,
+  )
+  // Charge actual provider attempts, never requests skipped during cooldown.
+  // A full hour must not impose a new cooldown on the following hour.
+  if (await limited(env, 'send-code', email, hour, 4)) {
+    await release.run()
+    return
+  }
   let bits: number
   do {
     bits = crypto.getRandomValues(new Uint32Array(1))[0]
   } while (bits >= 4200000000)
   const code = String(bits % 100000000).padStart(8, '0')
   const proof = await mac(env, 'activation', email, code)
-  const row = await env.DB.prepare(
-    `INSERT INTO team_members(email,owner_id,alias_id,issued_at,challenge,attempts)
-      VALUES (?,?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET issued_at=excluded.issued_at,
-      challenge=excluded.challenge,attempts=0 WHERE team_members.issued_at<=?`,
-  )
-    .bind(email, random(16), random(16), now, proof, now - 60000)
-    .run()
-  if (!row.meta.changes) return
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     redirect: 'manual',
@@ -134,9 +149,27 @@ async function verifyMail(env: TeamEnv, email: string) {
         ' to activate or recover both testing profiles. It expires in 15 minutes. Never share this code. If you did not request it, ignore this message. Your passwords stay unchanged.',
     }),
   })
-  void res.body?.cancel().catch(() => {})
-  if (res.status === 429) await recordMailLimit(env.DB, res)
-  if (!res.ok) throw unavailable()
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {})
+    if (res.status === 429) await recordMailLimit(env.DB, res)
+    throw unavailable()
+  }
+  const receipt: unknown = await res.json().catch(() => null)
+  if (!object(receipt) || typeof receipt.id !== 'string' || !receipt.id.trim()) throw unavailable()
+  // Only a confirmed send can replace the code and reset its attempt budget.
+  // An expired lease cannot supersede a newer request. On failure the lease
+  // expires by itself and the old code keeps its original expiry and attempts.
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO team_members(email,owner_id,alias_id,issued_at,challenge,attempts)
+       SELECT ?,?,?,?,?,0 WHERE EXISTS (
+         SELECT 1 FROM team_throttle WHERE bucket=? AND expires_at=? AND expires_at>?
+       ) ON CONFLICT(email) DO UPDATE SET issued_at=excluded.issued_at,
+         challenge=excluded.challenge,attempts=0`,
+    ).bind(email, random(16), random(16), now, proof, lease, until, Date.now()),
+    release,
+  ])
+  if (results[0].meta.changes !== 1) throw unavailable()
 }
 async function activate(env: TeamEnv, data: FieldBag, email: string) {
   if (

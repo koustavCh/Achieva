@@ -1,5 +1,6 @@
 import { taskAlertId, upgradeAlertReads } from '../src/academic/task-alert'
 import { heldUntil, mailHold } from './mail-backoff'
+import { TeamSendLimit, teamSendHold } from './team-mail'
 import { inbox, type InboxEnv } from './inbox'
 import { reconcileRiskReads, riskSnapshot } from '../src/academic/risk-reads'
 import { sameRecords, type WorkspaceUpdate } from '../src/academic/workspace-update'
@@ -157,8 +158,13 @@ export async function handleApi(
     const emailConfigured = configured(env)
     // A provider pause can change without a new workspace revision. Open mail
     // editors can request just the pause, avoiding a full workspace transfer.
+    const sendPause = async () => {
+      const [remote, local] = await Promise.all([mailHold(env.DB), teamSendHold(env)])
+      if (local && local >= (remote ?? 0)) return new TeamSendLimit(local)
+      return remote ? heldUntil(remote) : undefined
+    }
     const providerStatus = async () => {
-      const until = await mailHold(env.DB)
+      const until = (await sendPause())?.retryAfter
       return new Response(null, {
         status: 204,
         headers: until ? { ...headers, 'X-Achieva-Mail-Hold': String(until) } : headers,
@@ -325,9 +331,10 @@ export async function handleApi(
         let queued = state.mail.filter((m) => m.status === 'queued')
         if (queued.length) {
           // Preserve ordinary academic edits while provider traffic is paused.
-          const hold = Math.max((await mailHold(env.DB)) ?? 0, ...queued.map((m) => m.retryAfter ?? 0))
+          const pause = await sendPause()
+          const hold = Math.max(pause?.retryAfter ?? 0, ...queued.map((m) => m.retryAfter ?? 0))
           if (hold > Date.now()) {
-            if (mailAction) throw heldUntil(hold)
+            if (mailAction) throw pause?.retryAfter === hold ? pause : heldUntil(hold)
             for (const entry of queued) deferMail(entry, hold)
             queued = []
           }
@@ -336,14 +343,14 @@ export async function handleApi(
         usedBytes = await writeStored(env.DB, userId, state)
         if (queued.length) {
           // Another tab can encounter a limit while the claim is being saved.
-          const hold = await mailHold(env.DB)
+          const hold = (await sendPause())?.retryAfter
           if (hold) for (const entry of queued) deferMail(entry, hold)
           else await Promise.all(queued.map((m) => deliver(m, env)))
           usedBytes = await writeStored(env.DB, userId, state)
         }
       }
     }
-    const providerHold = env.RESEND_API_KEY?.trim() ? await mailHold(env.DB) : undefined
+    const providerHold = env.RESEND_API_KEY?.trim() ? (await sendPause())?.retryAfter : undefined
     return Response.json(
       {
         ...state,

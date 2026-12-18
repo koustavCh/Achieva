@@ -1217,7 +1217,11 @@ function PlanPage({ student }: { student: Student }) {
                             type="checkbox"
                             checked={row.done}
                             disabled={busy}
-                            aria-label={(row.done ? 'Reopen ' : 'Complete ') + actionName}
+                            aria-label={
+                              (row.done ? 'Reopen ' : 'Complete ') +
+                              actionName +
+                              (plan ? ' · Study session' : ' · Task')
+                            }
                             onChange={() => (plan ? completePlan(plan) : completeTask(task!))}
                           />
                         )}
@@ -1360,7 +1364,10 @@ function PlanPage({ student }: { student: Student }) {
                   type="checkbox"
                   checked={tasksDone}
                   aria-label={
-                    (tasksDone ? 'Reopen ' : 'Mark complete ') + t.title + taskLabel(t).qualifier
+                    (tasksDone ? 'Reopen ' : 'Mark complete ') +
+                    t.title +
+                    taskLabel(t).qualifier +
+                    ' · Task checklist'
                   }
                   disabled={busy}
                   onChange={() => completeTask(t)}

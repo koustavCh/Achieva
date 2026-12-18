@@ -110,7 +110,16 @@ test('all seven student pages show the same sections and assignment labels throu
     for (const page of [Overview, Planner, Signals, Courses, Workload, Cohorts, Alerts]) {
       const actual = render(student, page)
       assert.doesNotMatch(actual, /Restricted|hidden-a123456|other@example.org|Section 03/)
-      assert.equal(render(preview, page), actual, page.name + ' ' + ids.join())
+      const expected = render(preview, page)
+      // The login greets the fixed account. Preview greets this roster record.
+      // Check both names explicitly and compare every other rendered byte.
+      if (page === Overview) {
+        const login = '<h1>Welcome, Maya</h1>'
+        const roster = '<h1>Welcome, Sam</h1>'
+        assert.ok(expected.includes(roster))
+        assert.ok(actual.includes(login))
+        assert.equal(expected.replace(roster, login), actual, page.name + ' ' + ids.join())
+      } else assert.equal(expected, actual, page.name + ' ' + ids.join())
     }
     assert.deepEqual(data, before)
     return preview

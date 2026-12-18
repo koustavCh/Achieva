@@ -967,6 +967,7 @@ export function Signals() {
 }
 
 function EmailStatus({ mail, task, now }: { mail: Mail; task?: Task; now: number }) {
+  const { teamRecipient } = useWorkspace()
   const { status } = mail
   const Icon = {
     sent: CheckCheck,
@@ -987,7 +988,7 @@ function EmailStatus({ mail, task, now }: { mail: Mail; task?: Task; now: number
         <small>{overdue ? 'Past due' : 'Delivery closed'}</small>
       )}
       {!blocked && !retryExpired(mail, now) && providerPause(mail, now) && (
-        <small>Provider limit</small>
+        <small>{teamRecipient ? 'Sending limit' : 'Provider limit'}</small>
       )}
     </>
   )
